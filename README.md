@@ -16,13 +16,14 @@ Status: v0.1, OPC UA only, read-only. The Modbus TCP and EtherNet/IP
 adapters in this repository are a preview and not part of the 0.1 gate
 (see "Preview adapters" below).
 
-![TrailSource HTML report of a development build. Verify OK: 140 records in 1 stream, 0 errors, 1 notice; all records in this journal pass hash verification, and every chain link holds from each stream's first record in this file onwards. Stream plant-a-ext-01-extruder-01-opcua with 133 value observations from 30 nodes, all of good quality. Address space generation 2 adds Plant.Line01.Extruder01.BarrelZone07.TempActualC and TempSetpointC. One connection gap of 6.029 seconds with the reason source.connection_lost and the last value before the gap.](docs/screenshots/report-server-restart.png)
+![TrailSource HTML report of version 0.1.4. Verify OK: 141 records in 1 stream, 0 errors, 1 notice; all records in this journal pass hash verification, and every chain link holds from each stream's first record in this file onwards. Stream plant-a-ext-01-extruder-01-opcua with 134 value observations from 30 nodes, all of good quality. Address space generation 2 adds Plant.Line01.Extruder01.BarrelZone07.TempActualC and TempSetpointC. One connection gap of 8.023 seconds with the reason source.connection_lost and the last value before the gap.](docs/screenshots/report-server-restart.png)
 
 *`trailsource report --html` for the journal of `make
-scenario-server-restart`, a local run against the bundled simulator on
-21 November 2026 (ports moved with `SCENARIO_OPC_PORT`): the server comes
-back after a six-second gap with two new variables, and the report
-names both the gap and the new address-space generation.*
+scenario-server-restart`, a local run of v0.1.4 against the bundled
+simulator on 30 November 2026: the server comes back after a gap of
+8.023 seconds in this run (the length varies from run to run) with two
+new variables, and the report names both the gap and the new
+address-space generation.*
 
 A walk-through of one run, with its full output and what it does not
 show: [What changed in my OPC UA data source?](docs/what-changed-in-my-opc-ua-data-source.md)
