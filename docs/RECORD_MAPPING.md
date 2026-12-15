@@ -219,7 +219,11 @@ on the `status` topic, plus `down_ms` on a restored session. `reason_code`
 is `source.connection_established`, `source.connection_restored`,
 `source.connection_lost`, `source.connection_failed` or
 `source.connection_closed`; `reason` carries the error text for `lost` and
-`failed`. Together with `chain_restart` this makes gaps in
+`failed`. A stop ends recording after the record in progress: when the
+server had delivered values by then that were not recorded, the
+`source.connection_closed` record carries `unrecorded: {from, values}`,
+the number of those values and the time the oldest of them reached the
+adapter; without the field every delivered value was recorded. Together with `chain_restart` this makes gaps in
 the value stream explainable; `trailsource report` pairs them into gaps
 with begin, end and duration.
 

@@ -108,7 +108,12 @@ connect ──> browse ──> reconcile ──> subscribe ──(rebrowse timer
   `source.connection_lost` and its reason, and the next session starts
   from `connect` after `session_backoff_s`. Failed attempts are recorded
   once per outage (`source.connection_failed`), not per retry. On shutdown
-  the session ends with `source.connection_closed`.
+  the session ends with `source.connection_closed`. A stop (SIGTERM) is
+  answered after the record in progress, not after the publish response
+  in progress: every record waits for the disk, and a response can carry a
+  value for every monitored node. Values the server had delivered and the
+  adapter did not record are counted in that record (`unrecorded`,
+  `docs/RECORD_MAPPING.md`).
 
 ## Emit order
 

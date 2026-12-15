@@ -67,10 +67,28 @@ type Adapter struct {
 	stop           context.CancelFunc
 
 	// Owned by the Run goroutine.
-	everConnected bool      // a session was established in this process
-	outage        bool      // a lost or failed record was emitted and no session since
-	outageSince   time.Time // when that record was emitted
-	lastRejected  string    // thumbprint of the last rejected server certificate
+	everConnected bool       // a session was established in this process
+	outage        bool       // a lost or failed record was emitted and no session since
+	outageSince   time.Time  // when that record was emitted
+	lastRejected  string     // thumbprint of the last rejected server certificate
+	unrecorded    unrecorded // values a stopping session received and did not record
+}
+
+// unrecorded describes values that the server had delivered when the
+// adapter was told to stop and that it did not record: from is when the
+// oldest of them reached the adapter.
+type unrecorded struct {
+	from   time.Time
+	values int
+}
+
+// payload is the part of the source.connection_closed record that names
+// them; nil when every delivered value was recorded.
+func (u unrecorded) payload() map[string]any {
+	if u.values == 0 {
+		return nil
+	}
+	return map[string]any{"unrecorded": map[string]any{"from": evidence.FormatTime(u.from), "values": u.values}}
 }
 
 type publisher interface {
@@ -242,21 +260,29 @@ func (a *Adapter) session(ctx context.Context) (connected bool, err error) {
 	a.everConnected, a.outage = true, false
 	a.seen(time.Now())
 	a.emitConnection("connected", code, "", sessionInfo, extra)
+	a.unrecorded = unrecorded{}
 	defer func() {
 		a.mu.Lock()
 		a.opcConnected = false
 		a.mu.Unlock()
 		code, reason := status.ConnectionLost, "session ended"
+		var extra map[string]any
 		switch {
 		case ctx.Err() != nil:
 			code, reason = status.ConnectionClosed, "adapter stopping"
+			// A stop ends recording after the record in progress. What the
+			// server had delivered by then and was not recorded is named
+			// in the record instead of being dropped silently.
+			if extra = a.unrecorded.payload(); extra != nil {
+				log.Printf("stopping: %d values received since %s were not recorded", a.unrecorded.values, evidence.FormatTime(a.unrecorded.from))
+			}
 		case err != nil:
 			reason = err.Error()
 		}
 		if code == status.ConnectionLost {
 			a.outage, a.outageSince = true, time.Now()
 		}
-		a.emitConnection("disconnected", code, reason, sessionInfo, nil)
+		a.emitConnection("disconnected", code, reason, sessionInfo, extra)
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = client.Close(closeCtx)
@@ -581,10 +607,28 @@ func (a *Adapter) watch(ctx context.Context, client *opcua.Client, info sessionI
 	defer stateCheck.Stop()
 	liveness := time.NewTicker(a.cfg.LivenessInterval())
 	defer liveness.Stop()
+	// stopped ends the session for a stop of the adapter. from and values
+	// describe the rest of a publish response whose recording the stop
+	// interrupted; the responses still waiting are added.
+	stopped := func(from time.Time, values int) (bool, error) {
+		pendingFrom, pending := mon.pending()
+		if values == 0 {
+			from = pendingFrom
+		}
+		a.unrecorded = unrecorded{from: from, values: values + pending}
+		return false, nil
+	}
 	for {
+		// A stop comes first. select picks at random among the ready
+		// cases, and while the adapter is behind (every record waits for
+		// the disk) a publish response is always ready: without this
+		// check a stop could be passed over again and again.
+		if ctx.Err() != nil {
+			return stopped(time.Time{}, 0)
+		}
 		select {
 		case <-ctx.Done():
-			return false, nil
+			return stopped(time.Time{}, 0)
 		case <-rebrowse.C:
 			if browsing == nil {
 				ch := make(chan browseResult, 1)
@@ -654,15 +698,7 @@ func (a *Adapter) watch(ctx context.Context, client *opcua.Client, info sessionI
 			}
 			readAt := n.at
 			a.seen(readAt)
-			for _, item := range dcn.MonitoredItems {
-				if item.ClientHandle == heartbeatHandle {
-					continue // proves the publish cycle, is not a value of the source
-				}
-				bn, known := mon.byHandle[item.ClientHandle]
-				if !known {
-					continue // removed by the last re-browse
-				}
-				a.handleValue(bn, item.Value, readAt)
+			left := a.recordValues(ctx, mon, dcn.MonitoredItems, readAt, func(bn *boundNode, item *ua.MonitoredItemNotification) {
 				if !rebrowseSoon && browsing == nil && item.Value != nil && NodeGone(item.Value.Status) {
 					// The server deleted a node we monitor: the address
 					// space changed, so browse again instead of waiting
@@ -673,9 +709,35 @@ func (a *Adapter) watch(ctx context.Context, client *opcua.Client, info sessionI
 						bn.node.Item.NodeID, StatusName(item.Value.Status), delay.Round(time.Millisecond))
 					rebrowse.Reset(delay)
 				}
+			})
+			if ctx.Err() != nil {
+				return stopped(readAt, left)
 			}
 		}
 	}
+}
+
+// recordValues records the values of one publish response, one record per
+// value, and calls after for each. It stops between two records once ctx is
+// done and returns the number of values it left unrecorded. A record waits
+// for the disk (journal and chain state are synced per record), so a
+// response with many values can take seconds on a slow or busy disk; a stop
+// must not wait for all of them.
+func (a *Adapter) recordValues(ctx context.Context, mon *monitor, items []*ua.MonitoredItemNotification, readAt time.Time, after func(*boundNode, *ua.MonitoredItemNotification)) (left int) {
+	for i, item := range items {
+		if ctx.Err() != nil {
+			return mon.values(items[i:])
+		}
+		bn := mon.bound(item)
+		if bn == nil {
+			continue
+		}
+		a.handleValue(bn, item.Value, readAt)
+		if after != nil {
+			after(bn, item)
+		}
+	}
+	return 0
 }
 
 // checkLiveness reads ServerStatus.CurrentTime (i=2258). Any answer counts,

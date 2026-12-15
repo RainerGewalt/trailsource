@@ -31,6 +31,21 @@ Keep a Changelog; versions follow Semantic Versioning.
   The `ghcr.io/rainergewalt/trailsource` tags up to `0.1.4` stay where
   they are.
 
+### Fixed
+
+- A stop (SIGTERM) is answered after the record in progress. Until 0.1.4
+  the adapter first recorded every value of the publish response it was
+  working on, and could pass over the stop for further responses while it
+  was behind. Every record waits for the disk (the journal and the chain
+  state are synced per record), so on a slow or busy disk the stop took
+  longer than the 10 s that `scripts/scenario.sh` and container runtimes
+  allow before SIGKILL, and the journal then ended without
+  `source.connection_closed`: `make scenario-restart` failed with "timed
+  out after 5 s waiting for source.connection_closed". Values that the
+  server had delivered and that were not recorded are now named in that
+  record as `unrecorded: {from, values}` instead of being dropped
+  silently.
+
 ### Security
 
 - Binaries, the container image and the checks are built with Go 1.26.12

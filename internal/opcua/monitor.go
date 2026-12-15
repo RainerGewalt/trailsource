@@ -157,6 +157,56 @@ func (m *monitor) stalled(now time.Time) bool {
 	return now.Sub(m.lastPublish()) > m.window
 }
 
+// bound returns the node a monitored item notification belongs to, or nil
+// when it is not a value of the source: the heartbeat item, which only
+// proves the publish cycle, or an item the last re-browse removed.
+func (m *monitor) bound(item *ua.MonitoredItemNotification) *boundNode {
+	if item == nil || item.ClientHandle == heartbeatHandle {
+		return nil
+	}
+	return m.byHandle[item.ClientHandle]
+}
+
+// values counts the notifications in items that are values of the source.
+func (m *monitor) values(items []*ua.MonitoredItemNotification) int {
+	n := 0
+	for _, item := range items {
+		if m.bound(item) != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// pending takes the publish responses that reached the adapter and were not
+// handled yet, without waiting, and returns the number of source values in
+// them and the arrival time of the oldest. Used when the adapter stops.
+func (m *monitor) pending() (from time.Time, values int) {
+	for {
+		select {
+		case n, open := <-m.notifyCh:
+			if !open {
+				return from, values
+			}
+			if n.PublishNotificationData == nil || n.Error != nil {
+				continue
+			}
+			dcn, ok := n.Value.(*ua.DataChangeNotification)
+			if !ok {
+				continue
+			}
+			if c := m.values(dcn.MonitoredItems); c > 0 {
+				if values == 0 {
+					from = n.at
+				}
+				values += c
+			}
+		default:
+			return from, values
+		}
+	}
+}
+
 // rebuild replaces a stalled subscription; the caller re-adds the monitored
 // items. The new subscription is created before the old one is deleted:
 // with no subscription left, gopcua pauses its publish loop, and a new
