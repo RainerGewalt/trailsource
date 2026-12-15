@@ -9,6 +9,8 @@ before:
   hooks:
     # The go that builds the archives must be the one go.mod names.
     - scripts/check_toolchain.sh
+    # third_party/licenses must match the modules the binary links.
+    - scripts/third_party_licenses.sh --check
     - go mod download
 
 builds:
@@ -43,6 +45,9 @@ archives:
       - NOTICE
       - README.md
       - docs/CONNECT_YOUR_SERVER.md
+      # Full licence texts of the linked modules, the Go standard library
+      # and the image's Alpine packages (scripts/third_party_licenses.sh).
+      - third_party/licenses/**/*
 
 checksum:
   name_template: checksums.txt
@@ -74,8 +79,8 @@ release:
     (`docs/INTEROP.md`). Details in `CHANGELOG.md`.
 
     **Install.** Archives below for Linux, macOS and Windows (amd64, arm64),
-    each with `LICENSE`, `NOTICE`, `README.md` and
-    `docs/CONNECT_YOUR_SERVER.md`; `checksums.txt` holds their SHA-256.
+    each with `LICENSE`, `NOTICE`, the full third-party licence texts in
+    `third_party/licenses/`, `README.md` and `docs/CONNECT_YOUR_SERVER.md`; `checksums.txt` holds their SHA-256.
     `go install github.com/RainerGewalt/trailsource/cmd/trailsource@{{ .Tag }}`,
     or the container image `ghcr.io/rainergewalt/trailsource:{{ .Version }}`
     (linux/amd64, linux/arm64, non-root, the Go adapter only).

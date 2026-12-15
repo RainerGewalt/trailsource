@@ -8,6 +8,7 @@ VERSION ?= $(patsubst v%,%,$(shell git describe --tags --always --dirty 2>/dev/n
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: help build test py-test fmt vet ci compose-config demo demo-down logs verify clean first-use \
+	licenses check-licenses qualify check-release \
 	scenarios scenario-inventory-change scenario-gap scenario-restart scenario-tamper \
 	scenario-server-restart scenario-half-open scenario-silent-subscription scenario-broker-outage sim-venv
 
@@ -16,6 +17,9 @@ help:
 	  '  make build           build ./bin/trailsource' \
 	  '  make test            go test ./... and Python unit tests' \
 	  '  make ci              fmt check, vet, tests, python compile, compose config' \
+	  '  make qualify         release qualification without CI: OUT/qualify.json' \
+	  '  make check-licenses  third_party/licenses matches the linked modules' \
+	  '  make check-release   DIST=dist and/or IMAGE=ref carry all licence texts' \
 	  '  make demo            start simulators, Mosquitto and adapters (docker compose)' \
 	  '  make verify          verify the journals written by the demo adapters' \
 	  '  make demo-down       stop the demo stack' \
@@ -94,6 +98,25 @@ scenarios: scenario-inventory-change scenario-gap scenario-restart scenario-tamp
 
 first-use:
 	RELEASE=$(RELEASE) ./scripts/first-use.sh
+
+# Licences and local release qualification (no CI service needed).
+licenses:
+	scripts/third_party_licenses.sh
+
+check-licenses:
+	scripts/third_party_licenses.sh --check
+	scripts/test_third_party_licenses.sh
+
+# make qualify OUT=dir  -> dir/qualify.json and one log per step
+OUT ?= .qualify/$(shell git rev-parse --short HEAD)
+qualify:
+	scripts/qualify.sh $(OUT)
+
+# make check-release DIST=dist IMAGE=trailsource:0.1.5
+# Checks built release archives and/or an image for LICENSE, NOTICE and
+# every file of third_party/licenses.
+check-release:
+	scripts/check_release_artifacts.sh $(if $(DIST),--dist $(DIST)) $(if $(IMAGE),--image $(IMAGE))
 
 clean:
 	rm -rf bin

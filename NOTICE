@@ -8,7 +8,10 @@ Third-party components
 
 The trailsource binary is built from the following modules (versions as of
 0.1.4, from `go version -m` of the 0.1.4 binary; go.mod is authoritative).
-Each licence text is in the module's source.
+The full licence, notice and patents files of each
+module and of the Go standard library are in third_party/licenses/: in the
+release archives, in the repository and, in the container image, under
+/usr/share/licenses/trailsource/third_party/licenses/.
 
   github.com/gopcua/opcua v0.9.1                  MIT
   github.com/eclipse/paho.mqtt.golang v1.5.1      EPL-2.0 OR BSD-3-Clause
@@ -47,7 +50,9 @@ trailsource binary, a user and three directories to alpine:3.24
 (CGO_ENABLED=0). The image's package database (/lib/apk/db/installed)
 lists these Alpine Linux packages, with the same versions in the
 linux/amd64 and linux/arm64 images. The licences are the ones recorded
-there; the sources are in Alpine's aports repository
+there; their full texts are in third_party/licenses/alpine/ (see the
+README there) and in the image under
+/usr/share/licenses/trailsource/third_party/licenses/alpine/; the sources are in Alpine's aports repository
 (https://gitlab.alpinelinux.org/alpine/aports).
 
   alpine-baselayout 3.7.2-r1                      GPL-2.0-only

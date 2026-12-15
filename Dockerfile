@@ -17,6 +17,10 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 FROM alpine:3.24
 RUN adduser -D -H -u 10001 appuser && mkdir -p /state /journal /pki && chown appuser /state /journal /pki
 COPY --from=build /out/trailsource /usr/local/bin/trailsource
+# Licence, notice and the full third-party licence texts (NOTICE lists the
+# components; scripts/third_party_licenses.sh writes third_party/licenses).
+COPY LICENSE NOTICE /usr/share/licenses/trailsource/
+COPY third_party/licenses /usr/share/licenses/trailsource/third_party/licenses
 USER 10001
 ENTRYPOINT ["trailsource"]
 CMD ["help"]

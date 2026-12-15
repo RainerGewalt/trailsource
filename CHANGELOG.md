@@ -5,6 +5,23 @@ Keep a Changelog; versions follow Semantic Versioning.
 
 ## Unreleased
 
+### Added
+
+- Release archives carry the full licence texts of every module linked
+  into the binary and of the Go standard library in
+  `third_party/licenses/`; the container image carries `LICENSE`, `NOTICE`
+  and the same directory under `/usr/share/licenses/trailsource/`, with the
+  texts of the licences of its Alpine base packages in
+  `third_party/licenses/alpine/`. Until 0.1.4 the archives had `LICENSE`
+  and `NOTICE` only and the image had neither.
+- `scripts/third_party_licenses.sh` writes and checks that directory
+  against the modules the binary links (`make check-licenses`, with
+  negative controls); GoReleaser runs the check before it builds.
+- `make qualify` runs the CI and release-gate checks locally and writes a
+  machine-readable result (`qualify.json`); `make check-release` checks
+  built archives and an image for the licence files. Releases no longer
+  depend on a hosted CI service.
+
 ## 0.1.4 - 2026-11-24
 
 The first published release after 0.1.2. It contains everything listed
