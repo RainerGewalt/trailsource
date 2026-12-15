@@ -7,7 +7,8 @@ Third-party components
 ----------------------
 
 The trailsource binary is built from the following modules (versions as of
-0.1.4, from `go version -m` of the 0.1.4 binary; go.mod is authoritative).
+0.1.5, from go.mod: `go list -deps ./cmd/trailsource`, toolchain go1.26.12;
+go.mod is authoritative).
 The full licence, notice and patents files of each
 module and of the Go standard library are in third_party/licenses/: in the
 release archives, in the repository and, in the container image, under
@@ -21,9 +22,9 @@ release archives, in the repository and, in the container image, under
   gopkg.in/yaml.v3 v3.0.1                         MIT AND Apache-2.0
   github.com/gorilla/websocket                    BSD-2-Clause
     v1.5.4-0.20240701034025-d67f41855da4
-  golang.org/x/net v0.62.0                        BSD-3-Clause
+  golang.org/x/net v0.64.0                        BSD-3-Clause
   golang.org/x/sync v0.17.0                       BSD-3-Clause
-  Go standard library (go1.26.11)                 BSD-3-Clause
+  Go standard library (go1.26.12)                 BSD-3-Clause
 
 gopkg.in/yaml.v3 carries this notice:
 

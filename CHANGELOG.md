@@ -22,6 +22,19 @@ Keep a Changelog; versions follow Semantic Versioning.
   built archives and an image for the licence files. Releases no longer
   depend on a hosted CI service.
 
+### Security
+
+- Binaries, the container image and the checks are built with Go 1.26.12
+  (the `go` line of `go.mod`, the Dockerfile build stage), and
+  `golang.org/x/net` moves from v0.62.0 to v0.64.0. Together they fix
+  GO-2026-7052 (excessive CPU usage in `ReverseProxy` when forwarding many
+  trailers in `net/http/httputil`) and GO-2026-7051 (excessive CPU
+  consumption in IDNA processing in `net/http`), both in `net/http` of
+  go1.26.11 and in `golang.org/x/net` v0.62.0. `govulncheck` reports both
+  as reachable, the first through the report writer and the second through
+  the MQTT client's connect, so the release gate stopped the first
+  qualification of 0.1.5.
+
 ## 0.1.4 - 2026-11-24
 
 The first published release after 0.1.2. It contains everything listed

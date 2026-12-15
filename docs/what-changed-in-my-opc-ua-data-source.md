@@ -63,8 +63,8 @@ below the change is found at the reconnect.
 
 ## Prerequisites
 
-- Go 1.26.11 or newer; `make` builds `bin/trailsource` (an older `go` with
-  the default `GOTOOLCHAIN=auto` downloads 1.26.11).
+- Go 1.26.12 or newer; `make` builds `bin/trailsource` (an older `go` with
+  the default `GOTOOLCHAIN=auto` downloads 1.26.12).
 - `mosquitto` on `PATH`. Without it, start any MQTT broker on the
   scenario's port and set `SCENARIO_BROKER=external`.
 - Python 3.9 or newer. `make sim-venv` installs the simulator's only

@@ -9,7 +9,7 @@
 #                                   GitHub, go install …@v0.1.1, the release
 #                                   archive with checksums.txt, GHCR image 0.1.1
 #
-# It needs what the README asks of a user: git, the Go of go.mod (1.26.11 or
+# It needs what the README asks of a user: git, the Go of go.mod (1.26.12 or
 # newer; an older go with GOTOOLCHAIN=auto fetches it), Mosquitto
 # (broker and mosquitto_sub), Python 3.9 or newer, Docker with Compose v2, and
 # free ports: 18830, 48400 and 48401 (scenarios; SCENARIO_MQTT_PORT and
@@ -136,7 +136,7 @@ count() { local n; n=$(grep -c -- "$1" "$2" 2>/dev/null) || true; echo "${n:-0}"
 # ---------------------------------------------------------------------------
 step "Prerequisites from the README"
 need git "it is used to get the code"
-need go "README, Install: Go 1.26.11 or newer"
+need go "README, Install: Go 1.26.12 or newer"
 need mosquitto "the scenarios run a local Mosquitto (docs/SCENARIOS.md)"
 need mosquitto_sub "the Quick start watches the topics with it"
 need docker "the demo stack runs on Docker Compose"

@@ -89,7 +89,7 @@ the reference verifier.
   `checksums.txt`, and the GHCR image, each of which must report `0.1.1`;
   the demo stack then runs the published image.
 
-It needs what the README asks of a user (git, Go 1.26.11 or newer, Mosquitto,
+It needs what the README asks of a user (git, Go 1.26.12 or newer, Mosquitto,
 Python 3.9 or newer, Docker with Compose v2) and the free ports it lists at
 the top. It removes its processes, containers and working directory
 afterwards (`FIRST_USE_KEEP=1` keeps the directory).
