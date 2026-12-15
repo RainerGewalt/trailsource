@@ -62,9 +62,9 @@ The first three read a trail-evidence checkout from `TRAIL_EVIDENCE_DIR`,
 or from a checkout next to this repository; without one they are skipped
 locally. In CI (`CI=true`, which GitHub Actions sets in every job) and
 whenever `TRAIL_EVIDENCE_DIR` is set, a missing checkout fails them instead.
-`ci.yml` and the release workflow both check out trail-evidence v0.2.1, the
-first tag whose catalog lists `source.subscription_stalled`, and set the
-variable.
+`ci.yml` and the release qualification (`make qualify`) both check out
+trail-evidence v0.2.1, the first tag whose catalog lists
+`source.subscription_stalled`, and set the variable.
 
 **L4 Scenario.** Product behaviour against a running OPC UA server:
 `make scenarios` runs the eight scenarios of `docs/SCENARIOS.md` with the
@@ -87,7 +87,9 @@ the reference verifier.
 - `make first-use RELEASE=0.1.1` checks what was published: the tag from
   GitHub, `go install …@v0.1.1`, the release archive against
   `checksums.txt`, and the GHCR image, each of which must report `0.1.1`;
-  the demo stack then runs the published image.
+  the demo stack then runs the published image. From 0.1.5 the image is
+  on Docker Hub: `FIRST_USE_IMAGE=<repository>` names it
+  (`docs/RELEASING.md`).
 
 It needs what the README asks of a user (git, Go 1.26.12 or newer, Mosquitto,
 Python 3.9 or newer, Docker with Compose v2) and the free ports it lists at
@@ -181,8 +183,9 @@ stage are the version of `go.mod`), gofmt, build, vet, the Go tests with
 trail-evidence v0.2.1 checked out, `govulncheck` (fails on any reachable
 vulnerability), the Python compile and unit tests, and the Compose
 configuration with the demo-init check, on every push and pull request.
-The release workflow runs the same Go checks, L3 and `govulncheck`
-included, before GoReleaser and the image are built; GoReleaser runs the
+The release qualification (`make qualify`, `docs/RELEASING.md`) runs the
+same checks locally, L3 and `govulncheck` included, before GoReleaser and
+the image are built; GoReleaser runs the
 toolchain check again before it builds the archives. The scenarios and `make first-use` are not part of CI: they need a
 local Mosquitto, the simulator and Docker on fixed ports. They run by hand
 before and after every tag.

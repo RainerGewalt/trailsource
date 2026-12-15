@@ -7,7 +7,11 @@
 #   make first-use                  the committed HEAD, from a fresh clone
 #   make first-use RELEASE=0.1.1    the published release: tag v0.1.1 from
 #                                   GitHub, go install …@v0.1.1, the release
-#                                   archive with checksums.txt, GHCR image 0.1.1
+#                                   archive with checksums.txt, image 0.1.1
+#
+# The image of a release is pulled from GHCR, where the releases up to 0.1.4
+# are. From 0.1.5 the image is on Docker Hub: FIRST_USE_IMAGE names its
+# repository (without tag), as given in the release notes.
 #
 # It needs what the README asks of a user: git, the Go of go.mod (1.26.12 or
 # newer; an older go with GOTOOLCHAIN=auto fetches it), Mosquitto
@@ -25,7 +29,7 @@ set -euo pipefail
 
 RELEASE="${RELEASE:-}"
 REPO_URL="https://github.com/RainerGewalt/trailsource.git"
-IMAGE="ghcr.io/rainergewalt/trailsource"
+IMAGE="${FIRST_USE_IMAGE:-ghcr.io/rainergewalt/trailsource}"
 MODULE="github.com/RainerGewalt/trailsource/cmd/trailsource"
 # Safety net for each wait, in seconds. A wait ends on what it waits for; the
 # bound only stops a hang and is never the assertion.

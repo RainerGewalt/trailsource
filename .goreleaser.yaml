@@ -1,6 +1,8 @@
-# GoReleaser configuration. Run by .github/workflows/release.yml on tags v*.
+# GoReleaser configuration. Run locally on the tagged commit
+# (docs/RELEASING.md), not by a CI service.
 # Local check: goreleaser check; local dry run: goreleaser release --snapshot --clean
-# The container image is built by the same workflow from ./Dockerfile.
+# The container image is built from ./Dockerfile with docker buildx
+# (docs/RELEASING.md).
 version: 2
 
 project_name: trailsource
@@ -82,8 +84,8 @@ release:
     each with `LICENSE`, `NOTICE`, the full third-party licence texts in
     `third_party/licenses/`, `README.md` and `docs/CONNECT_YOUR_SERVER.md`; `checksums.txt` holds their SHA-256.
     `go install github.com/RainerGewalt/trailsource/cmd/trailsource@{{ .Tag }}`,
-    or the container image `ghcr.io/rainergewalt/trailsource:{{ .Version }}`
-    (linux/amd64, linux/arm64, non-root, the Go adapter only).
+    or the container image (linux/amd64, linux/arm64, non-root, the Go
+    adapter only); its location is in the release notes.
 
 snapshot:
   version_template: "{{ incpatch .Version }}-next"

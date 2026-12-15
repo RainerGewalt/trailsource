@@ -270,13 +270,18 @@ go install github.com/RainerGewalt/trailsource/cmd/trailsource@latest
 Building from a clone (`make build`, which the scenarios run first) needs
 the same Go 1.26.12 or newer. The `go` line of `go.mod` names that
 toolchain, and the release archives, the container image and CI are built
-with exactly it; CI and the release workflow run `govulncheck` and fail on
-any vulnerability the code can reach. An older `go` with the default
+with exactly it; CI and the release qualification (`docs/RELEASING.md`)
+run `govulncheck` and fail on any vulnerability the code can reach. An older `go` with the default
 `GOTOOLCHAIN=auto` downloads 1.26.12 on first use; with
 `GOTOOLCHAIN=local` it stops with an error.
 
 Container image (linux/amd64, linux/arm64, runs as uid 10001, contains the
-OPC UA adapter only):
+OPC UA adapter only). The commands below use the image of 0.1.4 on the
+GitHub Container Registry, where the tags up to 0.1.4 stay. From 0.1.5 the
+image is published on Docker Hub; its location is announced with the
+release, in the release notes. Use that reference in place of
+`ghcr.io/rainergewalt/trailsource` (`docs/RELEASING.md`, "GHCR to Docker
+Hub"):
 
 ```sh
 docker pull ghcr.io/rainergewalt/trailsource:0.1.4

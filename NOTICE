@@ -45,10 +45,11 @@ gopkg.in/yaml.v3 carries this notice:
 Container image
 ---------------
 
-The release image ghcr.io/rainergewalt/trailsource:0.1.4 adds the
-trailsource binary, a user and three directories to alpine:3.24
-(Dockerfile); it installs no packages, and the binary is statically linked
-(CGO_ENABLED=0). The image's package database (/lib/apk/db/installed)
+The release image of 0.1.5 adds the trailsource binary, a user, three
+directories and the licence files to alpine:3.24 (Dockerfile); it installs
+no packages, and the binary is statically linked (CGO_ENABLED=0). The
+image carries LICENSE, NOTICE and third_party/licenses/ under
+/usr/share/licenses/trailsource/. The image's package database (/lib/apk/db/installed)
 lists these Alpine Linux packages, with the same versions in the
 linux/amd64 and linux/arm64 images. The licences are the ones recorded
 there; their full texts are in third_party/licenses/alpine/ (see the

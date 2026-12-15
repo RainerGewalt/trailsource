@@ -22,6 +22,15 @@ Keep a Changelog; versions follow Semantic Versioning.
   built archives and an image for the licence files. Releases no longer
   depend on a hosted CI service.
 
+### Changed
+
+- Releases are built, checked and published locally as described in
+  `docs/RELEASING.md` and no longer by GitHub Actions, and from this
+  version the container image is published on Docker Hub instead of the
+  GitHub Container Registry; its location is announced with the release.
+  The `ghcr.io/rainergewalt/trailsource` tags up to `0.1.4` stay where
+  they are.
+
 ### Security
 
 - Binaries, the container image and the checks are built with Go 1.26.12

@@ -43,8 +43,9 @@ stdlib-only inside `adapters/pylib/trailsource_evidence`.
   identity as the maintainer's commits; check `git var GIT_COMMITTER_IDENT`
   before `git tag -a`. Published tags are never moved or rewritten; a
   mistake is corrected by the next patch release.
-- The release workflow builds with the Go version of `go.mod` and stops on
-  a skipped conformance test or a reachable vulnerability.
+- A release is built locally with the Go version of `go.mod`, after
+  `make qualify` (`docs/RELEASING.md`), which stops on a skipped
+  conformance test or a reachable vulnerability.
 
 ## Licence
 

@@ -1,7 +1,7 @@
 # Container image of the OPC UA adapter (Go). The Python preview adapters
 # have their own image (adapters/Dockerfile) and are not part of releases.
-# Built for linux/amd64 and linux/arm64 by .github/workflows/release.yml;
-# the build stage cross-compiles on the build platform.
+# Built for linux/amd64 and linux/arm64 with docker buildx
+# (docs/RELEASING.md); the build stage cross-compiles on the build platform.
 # The Go version is the go line of go.mod (scripts/check_toolchain.sh).
 FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine3.24 AS build
 ARG VERSION=dev
