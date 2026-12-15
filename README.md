@@ -233,7 +233,7 @@ trail-evidence-py verify journal/<source-id>.jsonl
   file can rewrite and re-seal all of it.
 - It is not a broker, historian, dashboard or rules engine.
 
-Known limits (as of 0.1.4; versions through 0.1.2 wait for MQTT in the
+Known limits (as of 0.1.5; versions through 0.1.2 wait for MQTT in the
 recording loop and save chain state before the journal):
 
 - MQTT delivery uses a bounded in-memory queue of 256 records. Overflow
@@ -242,8 +242,14 @@ recording loop and save chain state before the journal):
   application replay. The local journal continues independently; disk
   stalls and source-side losses remain possible. Health reports transport
   counters once the broker is reachable (`docs/ARCHITECTURE.md`, "Broker outage").
-- With journaling enabled, each record is appended and synced before
-  chain state is saved. A write/sync/state error stops the adapter. On
+- With journaling enabled, the values of one publish response are
+  appended, synced together and only then published; the chain state is
+  saved once per response (group commit from 0.1.5; 0.1.3 and 0.1.4 synced
+  every record on its own). A crash can leave up to one response's records
+  in the journal that the saved state does not know, none of them
+  published. A disk that is slower than the source still delays recording;
+  `recording_lag_ms` in the health message shows it. A write/sync/state
+  error stops the adapter. On
   restart a verified journal supplies the anchor, and a disagreement with
   saved state is recorded explicitly. This cannot establish whether a
   crash or changed files caused the disagreement, or restore missing

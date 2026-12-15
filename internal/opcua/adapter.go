@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gopcua/opcua"
@@ -66,6 +67,19 @@ type Adapter struct {
 	persistenceErr error
 	stop           context.CancelFunc
 
+	// Group commit (docs/ARCHITECTURE.md, "Decisions"): records staged
+	// since the last commit wait in held for MQTT until the journal is
+	// synced and the chain state saved. emitMu orders stage and commit of
+	// the session goroutine and of a re-browse running beside it.
+	emitMu sync.Mutex
+	held   []heldRecord
+
+	// recordingFrom is when the publish response being recorded reached
+	// the adapter (Unix nanoseconds), or the last one while more wait; 0
+	// when nothing waits. lagLogged is when the lag was last logged.
+	recordingFrom atomic.Int64
+	lagLogged     atomic.Int64
+
 	// Owned by the Run goroutine.
 	everConnected bool       // a session was established in this process
 	outage        bool       // a lost or failed record was emitted and no session since
@@ -90,6 +104,25 @@ func (u unrecorded) payload() map[string]any {
 	}
 	return map[string]any{"unrecorded": map[string]any{"from": evidence.FormatTime(u.from), "values": u.values}}
 }
+
+// heldRecord is a staged record's bytes for one MQTT topic.
+type heldRecord struct {
+	topic string
+	line  []byte
+}
+
+// maxBatch bounds the records that share one commit. A publish response
+// can carry a value for every monitored node; all records of a batch are
+// handed to the MQTT queue at once when it is committed, and the queue
+// holds 256.
+const maxBatch = 128
+
+// lagLogThreshold and lagLogEvery: recording that is further behind the
+// source than the threshold is logged, at most once per interval.
+const (
+	lagLogThreshold = 10 * time.Second
+	lagLogEvery     = time.Minute
+)
 
 type publisher interface {
 	Publish(string, []byte) error
@@ -262,6 +295,7 @@ func (a *Adapter) session(ctx context.Context) (connected bool, err error) {
 	a.emitConnection("connected", code, "", sessionInfo, extra)
 	a.unrecorded = unrecorded{}
 	defer func() {
+		a.recordingFrom.Store(0)
 		a.mu.Lock()
 		a.opcConnected = false
 		a.mu.Unlock()
@@ -698,6 +732,7 @@ func (a *Adapter) watch(ctx context.Context, client *opcua.Client, info sessionI
 			}
 			readAt := n.at
 			a.seen(readAt)
+			a.recordingFrom.Store(readAt.UnixNano())
 			left := a.recordValues(ctx, mon, dcn.MonitoredItems, readAt, func(bn *boundNode, item *ua.MonitoredItemNotification) {
 				if !rebrowseSoon && browsing == nil && item.Value != nil && NodeGone(item.Value.Status) {
 					// The server deleted a node we monitor: the address
@@ -713,17 +748,33 @@ func (a *Adapter) watch(ctx context.Context, client *opcua.Client, info sessionI
 			if ctx.Err() != nil {
 				return stopped(readAt, left)
 			}
+			if len(mon.notifyCh) == 0 && len(mon.raw) == 0 {
+				a.recordingFrom.Store(0) // caught up: nothing waits
+			}
 		}
 	}
 }
 
 // recordValues records the values of one publish response, one record per
-// value, and calls after for each. It stops between two records once ctx is
-// done and returns the number of values it left unrecorded. A record waits
-// for the disk (journal and chain state are synced per record), so a
-// response with many values can take seconds on a slow or busy disk; a stop
-// must not wait for all of them.
+// value, and calls after for each. The records are staged and committed
+// together: one journal sync and one save of the chain state for the
+// response (for every maxBatch records of a larger one), and none of them
+// reaches MQTT before that. It stops between two records once ctx is done,
+// commits what it staged and returns the number of values it left
+// unrecorded: a stop waits for one commit, not for the whole response.
 func (a *Adapter) recordValues(ctx context.Context, mon *monitor, items []*ua.MonitoredItemNotification, readAt time.Time, after func(*boundNode, *ua.MonitoredItemNotification)) (left int) {
+	staged := 0
+	commit := func() {
+		if staged == 0 {
+			return
+		}
+		staged = 0
+		if err := a.commit(); err != nil {
+			log.Printf("commit of value records failed: %v", err)
+			a.setError(err)
+		}
+	}
+	defer commit()
 	for i, item := range items {
 		if ctx.Err() != nil {
 			return mon.values(items[i:])
@@ -733,6 +784,9 @@ func (a *Adapter) recordValues(ctx context.Context, mon *monitor, items []*ua.Mo
 			continue
 		}
 		a.handleValue(bn, item.Value, readAt)
+		if staged++; staged == maxBatch {
+			commit()
+		}
 		if after != nil {
 			after(bn, item)
 		}
@@ -859,17 +913,16 @@ func (a *Adapter) handleValue(bn *boundNode, dv *ua.DataValue, readAt time.Time)
 		Payload: payload,
 		Context: a.context(),
 	}
-	if err := a.emit(rec, a.cfg.MQTT.TopicPrefix+"/values"); err != nil {
+	if err := a.stage(rec, a.cfg.MQTT.TopicPrefix+"/values"); err != nil {
 		log.Printf("emit value failed path=%s err=%v", item.BrowsePath, err)
 		a.setError(err)
 		return
 	}
 	if a.cfg.MQTT.PublishNodeTopics {
 		if tok := inventory.Token(item.BrowsePath); tok != "" {
+			// Held like the record itself: not published before it is synced.
 			line, _ := evidence.CanonicalJCS(rec)
-			if err := a.pub.Publish(a.cfg.MQTT.TopicPrefix+"/nodes/"+tok, line); err != nil {
-				log.Printf("publish node topic failed path=%s err=%v", item.BrowsePath, err)
-			}
+			a.hold(a.cfg.MQTT.TopicPrefix+"/nodes/"+tok, line)
 		}
 	}
 }
@@ -1023,49 +1076,114 @@ func (a *Adapter) setLastEvent(code string) {
 	a.mu.Unlock()
 }
 
-// emit seals, syncs the journal, commits chain state and queues transport.
+// emit records one record on its own: staged and committed at once.
 // Persistence failures stop collection; transport failure cannot block it.
-func (a *Adapter) emit(rec *evidence.Record, topic string) (emitErr error) {
-	defer func() {
-		if emitErr != nil {
-			a.mu.Lock()
-			if a.persistenceErr == nil {
-				a.persistenceErr = emitErr
-				a.lastError = emitErr.Error()
-			}
-			a.mu.Unlock()
-			if a.stop != nil {
-				a.stop()
-			}
-		}
-	}()
+func (a *Adapter) emit(rec *evidence.Record, topic string) error {
+	if err := a.stage(rec, topic); err != nil {
+		return err
+	}
+	return a.commit()
+}
+
+// stage seals rec and appends it to the journal without syncing; the
+// record is held back from MQTT until commit. Several staged records share
+// one commit: one journal sync and one save of the chain state.
+func (a *Adapter) stage(rec *evidence.Record, topic string) error {
+	a.emitMu.Lock()
+	defer a.emitMu.Unlock()
 	var line []byte
-	var err error
+	var appendRecord func(*evidence.Record) error
 	if a.journal != nil {
-		err = a.sealer.SealAndAppend(rec, func(r *evidence.Record) error {
-			var appendErr error
-			line, appendErr = a.journal.Append(r)
-			return appendErr
-		})
-		if err != nil {
-			return err
-		}
-	} else {
-		if err := a.sealer.Seal(rec); err != nil {
-			return err
-		}
-		line, err = evidence.CanonicalJCS(rec)
-		if err != nil {
+		appendRecord = func(r *evidence.Record) error {
+			var err error
+			line, err = a.journal.AppendUnsynced(r)
 			return err
 		}
 	}
+	err := a.sealer.Stage(rec, appendRecord)
+	if err == nil && a.journal == nil {
+		line, err = evidence.CanonicalJCS(rec)
+	}
+	if err != nil {
+		return a.persistenceFailed(err)
+	}
+	a.held = append(a.held, heldRecord{topic, line})
+	return nil
+}
+
+// hold adds bytes for a further topic of a staged record.
+func (a *Adapter) hold(topic string, line []byte) {
+	a.emitMu.Lock()
+	a.held = append(a.held, heldRecord{topic, line})
+	a.emitMu.Unlock()
+}
+
+// commit makes the staged records durable (journal sync, then chain state)
+// and only then hands them to MQTT, in the order they were sealed. On a
+// failure none of them is published and recording stops: what reached the
+// disk is uncertain until the next start reconciles journal and state.
+func (a *Adapter) commit() error {
+	a.emitMu.Lock()
+	defer a.emitMu.Unlock()
+	var syncJournal func() error
+	if a.journal != nil {
+		syncJournal = a.journal.Sync
+	}
+	if err := a.sealer.Commit(syncJournal); err != nil {
+		return a.persistenceFailed(err)
+	}
+	held := a.held
+	a.held = nil
 	a.mu.Lock()
-	a.recordsEmitted++
+	a.recordsEmitted += uint64(len(held))
 	a.mu.Unlock()
-	if err := a.pub.Publish(topic, line); err != nil {
-		log.Printf("mqtt record not queued (local evidence retained): %v", err)
+	for _, h := range held {
+		if err := a.pub.Publish(h.topic, h.line); err != nil {
+			log.Printf("mqtt record not queued (local evidence retained): %v", err)
+		}
 	}
 	return nil
+}
+
+// persistenceFailed drops the held records, remembers the first error and
+// stops the adapter. Called with emitMu held.
+func (a *Adapter) persistenceFailed(err error) error {
+	a.held = nil
+	a.mu.Lock()
+	if a.persistenceErr == nil {
+		a.persistenceErr = err
+		a.lastError = err.Error()
+	}
+	a.mu.Unlock()
+	if a.stop != nil {
+		a.stop()
+	}
+	return err
+}
+
+// recordingLag is how far recording is behind the source: the time since
+// the publish response that is being recorded, or the oldest one that
+// waits, reached the adapter; 0 when nothing waits.
+func (a *Adapter) recordingLag(now time.Time) time.Duration {
+	from := a.recordingFrom.Load()
+	if from == 0 {
+		return 0
+	}
+	return max(now.Sub(time.Unix(0, from)), 0)
+}
+
+// lagWorthLogging reports whether a lag is over the threshold and was not
+// logged within the last interval, and notes the time when it is.
+func (a *Adapter) lagWorthLogging(lag time.Duration, now time.Time) bool {
+	if lag <= lagLogThreshold {
+		return false
+	}
+	last := a.lagLogged.Load()
+	if last != 0 && now.Sub(time.Unix(0, last)) < lagLogEvery {
+		return false
+	}
+	a.lagLogged.Store(now.UnixNano())
+	return true
 }
 
 func (a *Adapter) actor() evidence.Actor {
@@ -1090,6 +1208,11 @@ func (a *Adapter) publishHealth(status string) {
 	if a.pub == nil {
 		return
 	}
+	now := time.Now()
+	lag := a.recordingLag(now)
+	if a.lagWorthLogging(lag, now) {
+		log.Printf("recording is %s behind the source: values arrive faster than the disk takes them (journal sync and chain state per publish response); read_at stays the arrival time, recorded_at shows the delay", lag.Round(time.Second))
+	}
 	seq, chainHash, _ := a.sealer.Position()
 	a.mu.Lock()
 	payload := map[string]any{
@@ -1108,6 +1231,7 @@ func (a *Adapter) publishHealth(status string) {
 		"config_version":       a.cfg.Version,
 		"mapping_hash":         a.mapping.Hash,
 		"records_emitted":      a.recordsEmitted,
+		"recording_lag_ms":     lag.Milliseconds(),
 		"last_error":           a.lastError,
 		"last_event":           a.lastEvent,
 		"last_seen":            nullIfEmpty(a.lastSeen),

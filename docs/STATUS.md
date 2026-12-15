@@ -119,7 +119,13 @@ that is up and delivering. Right after a start, before the first session,
 is `null`.
 
 The retained health topic (`<prefix>/health`) carries exactly these two
-fields in addition to the existing ones. The MQTT Last Will carries
+fields in addition to the existing ones. From 0.1.5 it also carries
+`recording_lag_ms`: how many milliseconds ago the publish response that is
+being recorded, or the oldest one that still waits, reached the adapter;
+0 when nothing waits. A value that keeps growing means the disk takes
+records more slowly than the source delivers values
+(`docs/ARCHITECTURE.md`, "Decisions"). It is a health field, not part of
+any record. The MQTT Last Will carries
 `last_event: "common.will_published"` and `last_seen: null`, because the
 broker publishes it after the adapter has vanished and the adapter cannot
 fill in a time at connect.

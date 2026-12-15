@@ -97,6 +97,16 @@ type Sealer struct {
 	now      func() time.Time
 	failed   error   // uncertain journal/state commit: no further records until restart
 	nextSeq  *uint64 // restart after state ahead: never reuse a possibly published sequence
+
+	// Records staged since the last commit: sealed and handed to the
+	// journal, their position neither synced nor saved yet. state is the
+	// position after the last staged record; saved, savedRestart and
+	// savedNextSeq are what it was before the first of them.
+	staged       int
+	journaled    bool // a staged record was appended to a journal
+	saved        State
+	savedRestart bool
+	savedNextSeq *uint64
 }
 
 // New loads the stream position from store. The first record sealed by the
@@ -116,10 +126,14 @@ func New(store Store, producer evidence.Producer, streamID string) (*Sealer, err
 	return &Sealer{store: store, producer: producer, stream: streamID, state: state, restart: true, now: time.Now}, nil
 }
 
-// Position returns the seq and chain_hash of the last sealed record.
+// Position returns the seq and chain_hash of the last committed record:
+// staged records do not count before Commit made them durable.
 func (s *Sealer) Position() (uint64, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.staged > 0 {
+		return s.saved.Seq, s.saved.ChainHash, s.saved.Sealed
+	}
 	return s.state.Seq, s.state.ChainHash, s.state.Sealed
 }
 
@@ -128,7 +142,10 @@ func (s *Sealer) Position() (uint64, string, bool) {
 // considered sealed when the state was persisted; on a persistence error the
 // in-memory position is left unchanged.
 func (s *Sealer) Seal(r *evidence.Record) error {
-	return s.seal(r, nil)
+	if err := s.Stage(r, nil); err != nil {
+		return err
+	}
+	return s.Commit(nil)
 }
 
 // SealAndAppend seals r, durably appends it, then saves the chain position.
@@ -138,10 +155,19 @@ func (s *Sealer) SealAndAppend(r *evidence.Record, appendRecord func(*evidence.R
 	if appendRecord == nil {
 		return errors.New("journal append function is required")
 	}
-	return s.seal(r, appendRecord)
+	if err := s.Stage(r, appendRecord); err != nil {
+		return err
+	}
+	return s.Commit(func() error { return nil }) // appendRecord synced already
 }
 
-func (s *Sealer) seal(r *evidence.Record, appendRecord func(*evidence.Record) error) error {
+// Stage seals r as the next record of the chain and hands it to
+// appendRecord (nil without a journal), which may leave it unsynced. The
+// record is not durable and must not be published before Commit returned
+// nil; several staged records share one Commit (group commit,
+// docs/ARCHITECTURE.md, "Decisions"). An append error latches the sealer
+// closed and leaves the position where it was.
+func (s *Sealer) Stage(r *evidence.Record, appendRecord func(*evidence.Record) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failed != nil {
@@ -196,14 +222,52 @@ func (s *Sealer) seal(r *evidence.Record, appendRecord func(*evidence.Record) er
 			return s.failed
 		}
 	}
-	if err := s.store.Save(next); err != nil {
-		if appendRecord != nil {
-			s.failed = fmt.Errorf("persist chain state after journal append: %w", err)
-		}
-		return fmt.Errorf("persist chain state: %w", err)
+	if s.staged == 0 {
+		s.saved, s.savedRestart, s.savedNextSeq = s.state, s.restart, s.nextSeq
 	}
+	s.staged++
+	s.journaled = s.journaled || appendRecord != nil
 	s.state = next
 	s.restart = false
 	s.nextSeq = nil
+	return nil
+}
+
+// Commit makes the staged records durable: syncJournal first (required
+// when a staged record went to a journal), then one save of the chain
+// position of the last of them. Without staged records it does nothing.
+// A sync error, or a save error after a journal append, latches the sealer
+// closed: what reached the disk is uncertain, and the caller must restart
+// and reconcile. Without a journal a save error takes the staged records
+// back: the position is the saved one again.
+func (s *Sealer) Commit(syncJournal func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failed != nil {
+		return fmt.Errorf("evidence persistence stopped; restart and reconcile: %w", s.failed)
+	}
+	if s.staged == 0 {
+		return nil
+	}
+	if s.journaled {
+		if syncJournal == nil {
+			s.failed = errors.New("journal sync function is required")
+			return s.failed
+		}
+		if err := syncJournal(); err != nil {
+			s.failed = fmt.Errorf("sync journal: %w", err)
+			return s.failed
+		}
+	}
+	if err := s.store.Save(s.state); err != nil {
+		if s.journaled {
+			s.failed = fmt.Errorf("persist chain state after journal append: %w", err)
+		} else {
+			s.state, s.restart, s.nextSeq = s.saved, s.savedRestart, s.savedNextSeq
+			s.staged = 0
+		}
+		return fmt.Errorf("persist chain state: %w", err)
+	}
+	s.staged, s.journaled = 0, false
 	return nil
 }

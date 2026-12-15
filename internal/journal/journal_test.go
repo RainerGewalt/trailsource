@@ -109,3 +109,70 @@ func TestLastRecordRejectsTruncatedOrMalformedInputWithoutRewriting(t *testing.T
 		})
 	}
 }
+
+// Group commit: unsynced appends share one Sync.
+func TestUnsyncedAppendsShareOneSync(t *testing.T) {
+	f := &faultFile{}
+	w := New(f, "")
+	for i := 0; i < 3; i++ {
+		line, err := w.AppendUnsynced(map[string]any{"n": i})
+		if err != nil || !bytes.Contains(f.Bytes(), append(line, '\n')) {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	if f.syncs != 0 {
+		t.Fatalf("unsynced appends synced %d times", f.syncs)
+	}
+	if err := w.Sync(); err != nil || f.syncs != 1 {
+		t.Fatalf("Sync: err=%v, syncs=%d, want one", err, f.syncs)
+	}
+}
+
+// A failed Sync leaves it unknown which lines reached the disk: the journal
+// stops, as after a failed synced append.
+func TestSyncFailureStopsTheJournal(t *testing.T) {
+	problem := errors.New("injected disk failure")
+	f := &faultFile{}
+	w := New(f, "")
+	if _, err := w.AppendUnsynced(map[string]any{"n": 1}); err != nil {
+		t.Fatal(err)
+	}
+	f.syncErr = problem
+	if err := w.Sync(); !errors.Is(err, problem) {
+		t.Fatalf("Sync error = %v", err)
+	}
+	f.syncErr = nil
+	before := f.String()
+	if _, err := w.AppendUnsynced(map[string]any{"n": 2}); err == nil {
+		t.Fatal("append accepted after a failed sync")
+	}
+	if _, err := w.Append(map[string]any{"n": 3}); err == nil {
+		t.Fatal("synced append accepted after a failed sync")
+	}
+	if err := w.Sync(); err == nil {
+		t.Fatal("a later sync must not report success for lines of the failed one")
+	}
+	if f.String() != before {
+		t.Fatal("bytes written after a failed sync")
+	}
+}
+
+// A failed unsynced write stops the journal too.
+func TestUnsyncedWriteFailureStopsTheJournal(t *testing.T) {
+	for _, kind := range []string{"write", "short"} {
+		t.Run(kind, func(t *testing.T) {
+			f := &faultFile{writeErr: errors.New("injected disk failure")}
+			if kind == "short" {
+				f.writeErr, f.short = nil, true
+			}
+			w := New(f, "")
+			if _, err := w.AppendUnsynced(map[string]any{"n": 1}); err == nil {
+				t.Fatal("failed write accepted")
+			}
+			f.writeErr, f.short = nil, false
+			if err := w.Sync(); err == nil {
+				t.Fatal("sync reported success after a failed write")
+			}
+		})
+	}
+}

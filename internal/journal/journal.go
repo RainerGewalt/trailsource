@@ -17,16 +17,22 @@ import (
 // Writer appends one JSON object per line. It is safe for concurrent use.
 type Writer struct {
 	mu     sync.Mutex
-	f      syncFile
+	f      File
 	path   string
 	failed error
 }
 
-type syncFile interface {
+// File is what a Writer needs of the journal file. *os.File implements it;
+// tests pass a file that counts or fails writes and syncs.
+type File interface {
 	Write([]byte) (int, error)
 	Sync() error
 	Close() error
 }
+
+// New returns a Writer on an already open file. path is only reported by
+// Path and read by LastRecord.
+func New(f File, path string) *Writer { return &Writer{f: f, path: path} }
 
 // Open opens (or creates) the journal file in append mode.
 func Open(path string) (*Writer, error) {
@@ -43,9 +49,20 @@ func Open(path string) (*Writer, error) {
 // Path returns the journal file path.
 func (w *Writer) Path() string { return w.path }
 
-// Append writes v as one line. The bytes written are returned so callers can
-// publish exactly what was journaled.
+// Append writes v as one line and syncs the file. The bytes written are
+// returned so callers can publish exactly what was journaled.
 func (w *Writer) Append(v any) ([]byte, error) {
+	return w.append(v, true)
+}
+
+// AppendUnsynced writes v as one line without syncing. The line is not
+// durable, and must not be published, before Sync returned nil. Several
+// lines can share one Sync (docs/ARCHITECTURE.md, "Decisions").
+func (w *Writer) AppendUnsynced(v any) ([]byte, error) {
+	return w.append(v, false)
+}
+
+func (w *Writer) append(v any, sync bool) ([]byte, error) {
 	line, err := json.Marshal(v)
 	if err != nil {
 		return nil, err
@@ -59,7 +76,7 @@ func (w *Writer) Append(v any) ([]byte, error) {
 	if err == nil && n != len(line)+1 {
 		err = io.ErrShortWrite
 	}
-	if err == nil {
+	if err == nil && sync {
 		err = w.f.Sync()
 	}
 	if err != nil {
@@ -67,6 +84,21 @@ func (w *Writer) Append(v any) ([]byte, error) {
 		return nil, err
 	}
 	return line, nil
+}
+
+// Sync makes every line appended so far durable. A failure stops the
+// journal like a failed write: which lines reached the disk is unknown.
+func (w *Writer) Sync() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.failed != nil {
+		return fmt.Errorf("journal stopped after write/sync failure: %w", w.failed)
+	}
+	if err := w.f.Sync(); err != nil {
+		w.failed = err
+		return err
+	}
+	return nil
 }
 
 // Close syncs and closes the file.

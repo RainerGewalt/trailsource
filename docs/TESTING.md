@@ -24,6 +24,17 @@ list against generated certificate chains with and without revocation lists
 (`internal/report`, `testdata/report`), the command line (`cmd/trailsource`).
 `make test`; needs nothing.
 
+Group commit (0.1.5, `docs/ARCHITECTURE.md`, "Decisions") is checked in
+the same gate without any wall-clock threshold: the journal file, the
+chain state store and the publisher of the tests write what they are
+asked to do into one log. The tests assert the order for one publish
+response (every write, one sync, one state save, then the publishes), a
+failed write in the middle of a response, a failed sync and a failed
+state save after the sync (nothing published, recording stopped, the next
+start reconciles with `state_behind_journal`), and a stop in the middle
+of a response (`internal/opcua/group_commit_test.go`,
+`internal/chain`, `internal/journal`).
+
 The OPC UA hardening of 0.1.3 adds deterministic failures in the
 existing L1/L2 gate: journal write, short write and sync failures; a state
 save failing after a durable append; state ahead of/behind the journal

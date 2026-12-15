@@ -24,6 +24,19 @@ Keep a Changelog; versions follow Semantic Versioning.
 
 ### Changed
 
+- Group commit: the values of one publish response are appended to the
+  journal, synced once and only then handed to MQTT, and the chain state
+  is saved once per response (every 128 records of a larger one). 0.1.3
+  and 0.1.4 synced the journal and the chain state for every record. No
+  record is published before the sync that covers it; a failed write,
+  sync or state save stops recording and publishes nothing of that
+  response. The crash window grows from one record to the records of one
+  response, none of them published; the next start reconciles it as
+  `state_behind_journal`. Decision and measurements:
+  `docs/ARCHITECTURE.md`, "Decisions".
+- The health message carries `recording_lag_ms`, and the adapter logs
+  when recording is more than 10 s behind the source (at most once a
+  minute). `seq` and `chain_hash` in health are the committed position.
 - Releases are built, checked and published locally as described in
   `docs/RELEASING.md` and no longer by GitHub Actions, and from this
   version the container image is published on Docker Hub instead of the
@@ -33,11 +46,17 @@ Keep a Changelog; versions follow Semantic Versioning.
 
 ### Fixed
 
+- Recording no longer falls behind the source on a slow disk. With three
+  disk steps per value, 0.1.4 recorded about 3 values per second on a
+  7200 rpm disk against 9.2 per second from the bundled simulator; the
+  journal was up to 120 s behind, and `make scenario-broker-outage` failed
+  with "no value read after the broker restart was journaled within 90 s"
+  although the broker played no part.
 - A stop (SIGTERM) is answered after the record in progress. Until 0.1.4
   the adapter first recorded every value of the publish response it was
   working on, and could pass over the stop for further responses while it
-  was behind. Every record waits for the disk (the journal and the chain
-  state are synced per record), so on a slow or busy disk the stop took
+  was behind. Every record waited for the disk (the journal and the chain
+  state were synced per record), so on a slow or busy disk the stop took
   longer than the 10 s that `scripts/scenario.sh` and container runtimes
   allow before SIGKILL, and the journal then ended without
   `source.connection_closed`: `make scenario-restart` failed with "timed
