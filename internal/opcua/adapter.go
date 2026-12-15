@@ -913,17 +913,17 @@ func (a *Adapter) handleValue(bn *boundNode, dv *ua.DataValue, readAt time.Time)
 		Payload: payload,
 		Context: a.context(),
 	}
-	if err := a.stage(rec, a.cfg.MQTT.TopicPrefix+"/values"); err != nil {
-		log.Printf("emit value failed path=%s err=%v", item.BrowsePath, err)
-		a.setError(err)
-		return
-	}
+	// The per-node topic carries the same record and waits for the same
+	// commit: it is not published before the record is synced.
+	nodeTopic := ""
 	if a.cfg.MQTT.PublishNodeTopics {
 		if tok := inventory.Token(item.BrowsePath); tok != "" {
-			// Held like the record itself: not published before it is synced.
-			line, _ := evidence.CanonicalJCS(rec)
-			a.hold(a.cfg.MQTT.TopicPrefix+"/nodes/"+tok, line)
+			nodeTopic = a.cfg.MQTT.TopicPrefix + "/nodes/" + tok
 		}
+	}
+	if err := a.stage(rec, a.cfg.MQTT.TopicPrefix+"/values", nodeTopic); err != nil {
+		log.Printf("emit value failed path=%s err=%v", item.BrowsePath, err)
+		a.setError(err)
 	}
 }
 
@@ -1079,7 +1079,7 @@ func (a *Adapter) setLastEvent(code string) {
 // emit records one record on its own: staged and committed at once.
 // Persistence failures stop collection; transport failure cannot block it.
 func (a *Adapter) emit(rec *evidence.Record, topic string) error {
-	if err := a.stage(rec, topic); err != nil {
+	if err := a.stage(rec, topic, ""); err != nil {
 		return err
 	}
 	return a.commit()
@@ -1087,8 +1087,11 @@ func (a *Adapter) emit(rec *evidence.Record, topic string) error {
 
 // stage seals rec and appends it to the journal without syncing; the
 // record is held back from MQTT until commit. Several staged records share
-// one commit: one journal sync and one save of the chain state.
-func (a *Adapter) stage(rec *evidence.Record, topic string) error {
+// one commit: one journal sync and one save of the chain state. nodeTopic,
+// when not empty, is a second topic for the same record; its bytes are
+// held under the same lock, so a failure in between cannot separate them
+// from the record.
+func (a *Adapter) stage(rec *evidence.Record, topic, nodeTopic string) error {
 	a.emitMu.Lock()
 	defer a.emitMu.Unlock()
 	var line []byte
@@ -1108,14 +1111,14 @@ func (a *Adapter) stage(rec *evidence.Record, topic string) error {
 		return a.persistenceFailed(err)
 	}
 	a.held = append(a.held, heldRecord{topic, line})
+	if nodeTopic != "" {
+		nodeLine, err := evidence.CanonicalJCS(rec)
+		if err != nil {
+			return a.persistenceFailed(err)
+		}
+		a.held = append(a.held, heldRecord{nodeTopic, nodeLine})
+	}
 	return nil
-}
-
-// hold adds bytes for a further topic of a staged record.
-func (a *Adapter) hold(topic string, line []byte) {
-	a.emitMu.Lock()
-	a.held = append(a.held, heldRecord{topic, line})
-	a.emitMu.Unlock()
 }
 
 // commit makes the staged records durable (journal sync, then chain state)
@@ -1145,10 +1148,14 @@ func (a *Adapter) commit() error {
 	return nil
 }
 
-// persistenceFailed drops the held records, remembers the first error and
-// stops the adapter. Called with emitMu held.
+// persistenceFailed ends recording: it drops the held records, latches the
+// sealer, remembers the first error and stops the adapter. Whatever was
+// staged is neither committed nor published after it, also when the error
+// itself did not latch the sealer (a record that cannot be sealed, a
+// failed state save without a journal). Called with emitMu held.
 func (a *Adapter) persistenceFailed(err error) error {
 	a.held = nil
+	a.sealer.Fail(err)
 	a.mu.Lock()
 	if a.persistenceErr == nil {
 		a.persistenceErr = err

@@ -141,12 +141,22 @@ func (s *Sealer) Position() (uint64, string, bool) {
 // time.recorded_at, seals r and persists the new position. The record is only
 // considered sealed when the state was persisted; on a persistence error the
 // in-memory position is left unchanged.
+//
+// Seal is a commit of its own. It refuses while records are staged: they
+// belong to a group whose Commit syncs their journal lines first.
 func (s *Sealer) Seal(r *evidence.Record) error {
-	if err := s.Stage(r, nil); err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.staged > 0 {
+		return errStaged
+	}
+	if err := s.stage(r, nil); err != nil {
 		return err
 	}
-	return s.Commit(nil)
+	return s.commit(nil)
 }
+
+var errStaged = errors.New("records are staged; commit them before sealing a record on its own")
 
 // SealAndAppend seals r, durably appends it, then saves the chain position.
 // appendRecord must sync the journal before returning. Any append or state
@@ -155,10 +165,17 @@ func (s *Sealer) SealAndAppend(r *evidence.Record, appendRecord func(*evidence.R
 	if appendRecord == nil {
 		return errors.New("journal append function is required")
 	}
-	if err := s.Stage(r, appendRecord); err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Its commit does not sync: appendRecord did, for this record only.
+	// Lines staged before would be saved as the position without a sync.
+	if s.staged > 0 {
+		return errStaged
+	}
+	if err := s.stage(r, appendRecord); err != nil {
 		return err
 	}
-	return s.Commit(func() error { return nil }) // appendRecord synced already
+	return s.commit(func() error { return nil })
 }
 
 // Stage seals r as the next record of the chain and hands it to
@@ -166,10 +183,27 @@ func (s *Sealer) SealAndAppend(r *evidence.Record, appendRecord func(*evidence.R
 // record is not durable and must not be published before Commit returned
 // nil; several staged records share one Commit (group commit,
 // docs/ARCHITECTURE.md, "Decisions"). An append error latches the sealer
-// closed and leaves the position where it was.
+// closed and leaves the position where it was. So does any other error
+// while records are staged: the group is broken, and committing its first
+// part later would leave records that were never published.
 func (s *Sealer) Stage(r *evidence.Record, appendRecord func(*evidence.Record) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.stage(r, appendRecord)
+}
+
+// Fail latches the sealer closed: nothing is staged or committed after it.
+// For a caller that cannot complete a group it has staged. The first
+// failure is kept.
+func (s *Sealer) Fail(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failed == nil && err != nil {
+		s.failed = err
+	}
+}
+
+func (s *Sealer) stage(r *evidence.Record, appendRecord func(*evidence.Record) error) error {
 	if s.failed != nil {
 		return fmt.Errorf("evidence persistence stopped; restart and reconcile: %w", s.failed)
 	}
@@ -207,6 +241,9 @@ func (s *Sealer) Stage(r *evidence.Record, appendRecord func(*evidence.Record) e
 	}
 
 	if err := evidence.Seal(r); err != nil {
+		if s.staged > 0 {
+			s.failed = fmt.Errorf("seal record in a staged group: %w", err)
+		}
 		return err
 	}
 	next := State{
@@ -243,6 +280,10 @@ func (s *Sealer) Stage(r *evidence.Record, appendRecord func(*evidence.Record) e
 func (s *Sealer) Commit(syncJournal func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.commit(syncJournal)
+}
+
+func (s *Sealer) commit(syncJournal func() error) error {
 	if s.failed != nil {
 		return fmt.Errorf("evidence persistence stopped; restart and reconcile: %w", s.failed)
 	}

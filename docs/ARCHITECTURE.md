@@ -129,13 +129,17 @@ hashes) and append its JSON line, then sync the journal once, then save
 the chain state of the last record once, and only then enqueue the same
 bytes for MQTT, in the order they were sealed. The state file is synced
 before its temporary file is renamed. A response with more than 128 values
-is committed every 128 records.
+is committed every 128 values. A record that is sealed beside a response
+(a re-browse writes its inventory record while values are staged) joins
+the group and commits it: a group is at most 128 values and one such
+record.
 
 No record reaches MQTT before the journal sync that covers it has
 returned. An append, short write, sync or state-save error latches
 recording closed, cancels the adapter and returns an error; none of the
 records of that group is published and no later record is sealed or
-published in that process. A failure, or a crash, can leave the journal
+published in that process. The same holds for a record that cannot be
+sealed in the middle of a group, and with journaling disabled. A failure, or a crash, can leave the journal
 ahead of the saved state by up to the records of one group. Startup
 reconciles that position as described below (`state_behind_journal`).
 
@@ -216,8 +220,11 @@ the delay; nothing else did.
 response are sealed and appended without a sync; then the journal is
 synced once and the chain state saved once; then the records are handed
 to MQTT. A lifecycle record is a group of one. A response with more than
-128 values is committed every 128 records, so that one commit hands at
-most half of the MQTT queue (256) to the transport at once. The cost of
+128 values is committed every 128 values, so that one commit hands about
+half of the MQTT queue (256) to the transport at once. A record sealed
+beside a response, such as the inventory record of a re-browse, joins the
+group and commits it, so a group is at most 128 values and one such
+record. The cost of
 the disk is then two syncs per publishing interval instead of three steps
 per value, and no longer grows with the number of values.
 
@@ -229,14 +236,23 @@ indistinguishable from one written record by record.
 
 **What changes.** The crash window grows from one record to the records
 of one group: after a crash or a failed commit, the journal can hold up
-to one group of records (at most 128) that the saved chain state does not
-know, or, before the sync, lines that never became durable. None of them
-was published. The next start verifies the journal, takes its tail as the
+to one group of records (at most 128 values and one record sealed beside
+them) that the saved chain state does not know. None of them was
+published. The next start verifies the journal, takes its tail as the
 anchor and records the disagreement in its start record
-(`state_behind_journal`), as it already did for one record. Lines that
-were written and not synced before a power loss can be missing or cut
-off; a cut-off last line stops the start, as before. The position that
-health reports (`seq`, `chain_hash`) is the committed one.
+(`state_behind_journal`), as it already did for one record. The position
+that health reports (`seq`, `chain_hash`) is the committed one.
+
+**Power loss.** What was written and not yet synced when the power fails
+is up to about one group at the end of the journal. Afterwards those
+lines can be missing, the last one can be cut off in the middle, or the
+filesystem can have left zero bytes in their place. Missing lines need
+nothing. A cut-off line or zero bytes stop the start, which never changes
+a journal: someone has to look. None of those lines was published,
+because publishing waits for the sync. Cutting the journal back to its
+last complete line that verifies therefore loses nothing that left the
+adapter; the start then reconciles the rest. With one record per sync the
+same could happen to one line.
 
 **Stop.** A stop is answered between two records: the record in progress
 is finished, the staged records are committed with one sync and one state

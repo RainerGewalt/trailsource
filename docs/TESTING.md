@@ -31,8 +31,12 @@ asked to do into one log. The tests assert the order for one publish
 response (every write, one sync, one state save, then the publishes), a
 failed write in the middle of a response, a failed sync and a failed
 state save after the sync (nothing published, recording stopped, the next
-start reconciles with `state_behind_journal`), and a stop in the middle
-of a response (`internal/opcua/group_commit_test.go`,
+start reconciles with `state_behind_journal`), a stop in the middle
+of a response, a record sealed beside a response (also with real
+goroutines under `-race`), a record that cannot be sealed in the middle
+of a group, a failed state save with journaling disabled and per-node
+topics on, and a line cut off in the middle (the start is refused until
+the line is removed) (`internal/opcua/group_commit_test.go`,
 `internal/chain`, `internal/journal`).
 
 The OPC UA hardening of 0.1.3 adds deterministic failures in the

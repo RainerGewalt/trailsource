@@ -88,7 +88,9 @@ func TestCloseReportsSyncFailureAndStillCloses(t *testing.T) {
 }
 
 func TestLastRecordRejectsTruncatedOrMalformedInputWithoutRewriting(t *testing.T) {
-	for _, raw := range []string{"{", "{}\n", "\n", "{\"stream_id\":\"s\"}\n", "null\n"} {
+	// The last three are what a power loss can leave of unsynced lines:
+	// zero bytes where lines were, with or without a line end.
+	for _, raw := range []string{"{", "{}\n", "\n", "{\"stream_id\":\"s\"}\n", "null\n", "\x00\x00\x00", "{}\n\x00\x00", "\x00\x00\n"} {
 		t.Run(raw, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "journal.jsonl")
 			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {

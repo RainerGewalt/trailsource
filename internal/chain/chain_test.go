@@ -211,3 +211,80 @@ func TestSealWithoutJournalRetriesAfterFailedSave(t *testing.T) {
 		t.Fatalf("record after a failed save: seq %d, want 1 linked to the first", r.Seq)
 	}
 }
+
+// Seal and SealAndAppend are commits of their own and refuse while records
+// are staged: SealAndAppend's commit does not sync, and would save the
+// position over staged lines that no sync covered. The refusal does not
+// latch: the staged group can still be committed.
+func TestSealOnItsOwnRefusesWhileRecordsAreStaged(t *testing.T) {
+	store := &countingStore{}
+	s, err := New(store, groupProducer, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appended := 0
+	appendOK := func(*evidence.Record) error { appended++; return nil }
+	if err := s.Stage(newRecord(0), appendOK); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SealAndAppend(newRecord(1), appendOK); err == nil {
+		t.Fatal("SealAndAppend accepted a record while another was staged")
+	}
+	if err := s.Seal(newRecord(2)); err == nil {
+		t.Fatal("Seal accepted a record while another was staged")
+	}
+	if appended != 1 || store.saves != 0 {
+		t.Fatalf("%d appends and %d saves; the refused records must not reach the journal or the state", appended, store.saves)
+	}
+	synced := false
+	if err := s.Commit(func() error { synced = true; return nil }); err != nil || !synced || store.saves != 1 {
+		t.Fatalf("the staged record could not be committed after the refusal: %v", err)
+	}
+	if err := s.SealAndAppend(newRecord(3), appendOK); err != nil {
+		t.Fatalf("SealAndAppend with nothing staged: %v", err)
+	}
+}
+
+// A record that cannot be sealed latches the sealer when records are
+// staged before it: committing them later would leave them unpublished.
+// With nothing staged it is only refused, as before.
+func TestUnsealableRecordLatchesOnlyInsideAGroup(t *testing.T) {
+	bad := func() *evidence.Record { r := newRecord(9); r.Policy = evidence.Policy{}; return r }
+	appendOK := func(*evidence.Record) error { return nil }
+	store := &countingStore{}
+	s, err := New(store, groupProducer, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stage(bad(), appendOK); err == nil {
+		t.Fatal("a record without a policy was sealed")
+	}
+	if err := s.Stage(newRecord(0), appendOK); err != nil {
+		t.Fatalf("a refused record with nothing staged must not latch: %v", err)
+	}
+	if err := s.Stage(bad(), appendOK); err == nil {
+		t.Fatal("a record without a policy was sealed")
+	}
+	if err := s.Commit(func() error { return nil }); err == nil || store.saves != 0 {
+		t.Fatal("the first part of a broken group was committed")
+	}
+}
+
+// Fail latches: nothing is staged or committed afterwards.
+func TestFailLatches(t *testing.T) {
+	store := &countingStore{}
+	s, err := New(store, groupProducer, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stage(newRecord(0), nil); err != nil {
+		t.Fatal(err)
+	}
+	s.Fail(errors.New("the caller could not complete the group"))
+	if err := s.Commit(nil); err == nil || store.saves != 0 {
+		t.Fatal("committed after Fail")
+	}
+	if err := s.Stage(newRecord(1), nil); err == nil {
+		t.Fatal("staged after Fail")
+	}
+}

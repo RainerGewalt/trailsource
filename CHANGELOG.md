@@ -26,14 +26,18 @@ Keep a Changelog; versions follow Semantic Versioning.
 
 - Group commit: the values of one publish response are appended to the
   journal, synced once and only then handed to MQTT, and the chain state
-  is saved once per response (every 128 records of a larger one). 0.1.3
-  and 0.1.4 synced the journal and the chain state for every record. No
-  record is published before the sync that covers it; a failed write,
-  sync or state save stops recording and publishes nothing of that
-  response. The crash window grows from one record to the records of one
-  response, none of them published; the next start reconciles it as
-  `state_behind_journal`. Decision and measurements:
-  `docs/ARCHITECTURE.md`, "Decisions".
+  is saved once. Such a group is at most 128 values (a larger response
+  is committed every 128), plus an inventory record that a re-browse
+  seals beside them. 0.1.3 and 0.1.4 synced the journal and the chain
+  state for every record. No record is published before the sync that
+  covers it; a failed write, sync or state save stops recording and
+  publishes nothing of that group. The crash window grows from one record
+  to the records of one group, none of them published; the next start
+  reconciles it as `state_behind_journal`. After a power loss the end of
+  the journal can instead be damaged over up to one group (missing lines,
+  a cut-off line or zero bytes), which stops the start until that end is
+  cut off by hand; nothing in it was published. Decision and
+  measurements: `docs/ARCHITECTURE.md`, "Decisions".
 - The health message carries `recording_lag_ms`, and the adapter logs
   when recording is more than 10 s behind the source (at most once a
   minute). `seq` and `chain_hash` in health are the committed position.

@@ -245,9 +245,16 @@ recording loop and save chain state before the journal):
 - With journaling enabled, the values of one publish response are
   appended, synced together and only then published; the chain state is
   saved once per response (group commit from 0.1.5; 0.1.3 and 0.1.4 synced
-  every record on its own). A crash can leave up to one response's records
-  in the journal that the saved state does not know, none of them
-  published. A disk that is slower than the source still delays recording;
+  every record on its own). A response with more than 128 values is
+  committed every 128; an inventory record sealed beside the values joins
+  their group. A crash can leave up to one such group of records in the
+  journal that the saved state does not know, none of them published.
+  After a power loss the unsynced end of the journal, up to about one
+  group, can be missing, cut off in the middle of a line or filled with
+  zero bytes. A cut-off or zero-filled end stops the start ("Invalid
+  journals are preserved"); those lines were never published, so cutting
+  the journal back to its last complete, verifying line loses nothing
+  that left the adapter (`docs/ARCHITECTURE.md`, "Decisions"). A disk that is slower than the source still delays recording;
   `recording_lag_ms` in the health message shows it. A write/sync/state
   error stops the adapter. On
   restart a verified journal supplies the anchor, and a disagreement with
