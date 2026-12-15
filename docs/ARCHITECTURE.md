@@ -110,31 +110,46 @@ connect ──> browse ──> reconcile ──> subscribe ──(rebrowse timer
   once per outage (`source.connection_failed`), not per retry. On shutdown
   the session ends with `source.connection_closed`. A stop (SIGTERM) is
   answered after the record in progress, not after the publish response
-  in progress: every record waits for the disk, and a response can carry a
-  value for every monitored node. Values the server had delivered and the
+  in progress: a response can carry a value for every monitored node. The
+  records staged so far are committed first ("Emit order"). Values the server had delivered and the
   adapter did not record are counted in that record (`unrecorded`,
   `docs/RECORD_MAPPING.md`).
 
 ## Emit order
 
-The following order applies from 0.1.3 on; versions through 0.1.2 save
-chain state before appending and publish synchronously.
+The following order applies from 0.1.5 on. 0.1.3 and 0.1.4 synced the
+journal and saved the chain state for every single record; versions
+through 0.1.2 save chain state before appending and publish synchronously.
 
-For every record with journaling enabled: seal (assign `seq`, `prev_hash`
-and hashes), append the JSON line, sync the journal, save the chain state,
-then enqueue the same bytes for MQTT. The state file is synced before its
-temporary file is renamed. An append, short write, sync or state-save error
-latches recording closed, cancels the adapter and returns an error; no later
-record is sealed or published in that process. A state-save failure can
-leave one durable journal record ahead of the saved state. Startup reconciles
-that position as described below.
+With journaling enabled, records are committed in groups (group commit,
+"Decisions" below). The values of one publish response form a group; a
+lifecycle record (start, connection, inventory, stall, gap) is a group of
+its own. For a group: seal every record (assign `seq`, `prev_hash` and
+hashes) and append its JSON line, then sync the journal once, then save
+the chain state of the last record once, and only then enqueue the same
+bytes for MQTT, in the order they were sealed. The state file is synced
+before its temporary file is renamed. A response with more than 128 values
+is committed every 128 records.
 
-Per-record syncing trades write throughput for a smaller crash window. It
-does not prove power-loss durability on every filesystem or device: directory
-entries are not synced, and storage may not honour flushes. One process must
-own a journal and state pair; concurrent writers are unsupported. With
-journaling disabled, only chain state is saved and journal recovery is
-unavailable. The preview Python adapters retain their previous behaviour.
+No record reaches MQTT before the journal sync that covers it has
+returned. An append, short write, sync or state-save error latches
+recording closed, cancels the adapter and returns an error; none of the
+records of that group is published and no later record is sealed or
+published in that process. A failure, or a crash, can leave the journal
+ahead of the saved state by up to the records of one group. Startup
+reconciles that position as described below (`state_behind_journal`).
+
+On a stop (SIGTERM) the adapter finishes the record in progress, commits
+the records staged so far with one sync and one state save, and then
+writes `source.connection_closed`, which names the values it left
+unrecorded.
+
+Group commit does not prove power-loss durability on every filesystem or
+device: directory entries are not synced, and storage may not honour
+flushes. One process must own a journal and state pair; concurrent writers
+are unsupported. With journaling disabled, only chain state is saved, once
+per group, and journal recovery is unavailable. The preview Python adapters
+retain their previous behaviour.
 
 ## Broker outage
 
@@ -165,11 +180,88 @@ connection of the OPC UA source (`make scenario-broker-outage`, docs/SCENARIOS.m
   disconnect and the final health update are best effort.
 - A slow or failed disk can still delay or stop local recording. The
   bounded OPC UA notification queues and server sampling/queue limits
-  remain; this change does not promise complete source capture.
+  remain; this change does not promise complete source capture. The cost
+  of the disk is two syncs per publish response, not per value. The
+  retained health message carries `recording_lag_ms`: how long ago the
+  publish response that is being recorded, or the oldest one that waits,
+  reached the adapter; 0 when nothing waits. Above 10 s the adapter also
+  logs it, at most once a minute.
 - The adapter starts only with a reachable broker: `run` waits up to 25 s
   for the first MQTT connection and then ends with an error that names the
   broker. No record is sealed before; the journal file may already exist,
   empty.
+
+## Decisions
+
+### Group commit per publish response (0.1.5, 15 December 2026)
+
+**Context.** From 0.1.3 on every record was synced on its own: append,
+sync the journal, write and sync the chain state, rename it. Three disk
+steps per value. On a 7200 rpm disk that other processes also write to
+(ext4, 33 ms per sync when quiet, 150 to 770 ms under load) one record
+took 0.135 s at the median. The bundled simulator delivers about 9.2
+value changes per second from 28 nodes; the adapter recorded about 3 per
+second. The journal fell behind from the first second of a run, by 6 to 9
+s after 10 s and by up to 120 s after three minutes, in 0.1.4 (58187b7)
+exactly as in the 0.1.5 candidate (f264660). `make scenario-broker-outage`
+failed in 6 of 6 runs on that disk ("no value read after the broker
+restart was journaled within 90 s") and passed in 3 of 3 runs with the
+same code and the scenario directory on a memory filesystem; the broker
+played no part. The same cost made a stop exceed 10 s (fixed separately:
+a stop is answered after the record in progress). `read_at` stayed
+correct throughout, because it is the arrival time; `recorded_at` showed
+the delay; nothing else did.
+
+**Decision.** Commit records in groups. The values of one publish
+response are sealed and appended without a sync; then the journal is
+synced once and the chain state saved once; then the records are handed
+to MQTT. A lifecycle record is a group of one. A response with more than
+128 values is committed every 128 records, so that one commit hands at
+most half of the MQTT queue (256) to the transport at once. The cost of
+the disk is then two syncs per publishing interval instead of three steps
+per value, and no longer grows with the number of values.
+
+**What stays guaranteed.** Nothing reaches MQTT before the sync that
+covers it has returned. A failed write, sync or state save stops
+recording and publishes nothing of the group. Sequence numbers and hashes
+are assigned exactly as before; a journal written with group commit is
+indistinguishable from one written record by record.
+
+**What changes.** The crash window grows from one record to the records
+of one group: after a crash or a failed commit, the journal can hold up
+to one group of records (at most 128) that the saved chain state does not
+know, or, before the sync, lines that never became durable. None of them
+was published. The next start verifies the journal, takes its tail as the
+anchor and records the disagreement in its start record
+(`state_behind_journal`), as it already did for one record. Lines that
+were written and not synced before a power loss can be missing or cut
+off; a cut-off last line stops the start, as before. The position that
+health reports (`seq`, `chain_hash`) is the committed one.
+
+**Stop.** A stop is answered between two records: the record in progress
+is finished, the staged records are committed with one sync and one state
+save, and `source.connection_closed` names the rest as `unrecorded`. The
+wait is one record and one commit, not the response.
+
+**Visibility.** `recording_lag_ms` in the health message and a log line
+above 10 s (at most once a minute) show when the disk is still slower
+than the source.
+
+**Alternatives rejected.**
+- *Keep the journal sync per record and stop syncing the chain state.*
+  The journal tail already is the authority at a start. One sync per
+  record is about 33 ms on the quiet disk, so 30 records per second at
+  best and 1 to 7 per second under load: it would pass only while nothing
+  else writes.
+- *Run the scenarios on fast storage and document a storage requirement.*
+  It moves the check off the disk that showed the defect and leaves the
+  cost per value in the product.
+
+**Open.** A response with far more values than the MQTT queue holds is
+handed to the queue in bursts of 128; whether the worker drains a burst
+before the next one depends on the broker. Records the queue does not
+take are counted as dropped from transport and stay in the journal, as
+before.
 
 ## Journal size and rotation
 
