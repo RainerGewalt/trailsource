@@ -1,25 +1,11 @@
-name: release
-
-# NOT THE RELEASE PATH ANY MORE. From 0.1.5 releases are built, checked and
-# published locally, without GitHub Actions, and the container image goes to
-# Docker Hub instead of GHCR: see docs/RELEASING.md. This workflow is kept
-# for reference; it published the releases up to 0.1.4. A tag v* still
-# triggers it as long as the file is unchanged below.
-#
-# On a tag v*: Go tests with the conformance checks (L3, never skipped) and
-# govulncheck, then the trailsource binaries with GoReleaser
-# (attached to the GitHub release with checksums.txt) and the container
-# image ghcr.io/<owner>/trailsource:<version> and :latest for linux/amd64
-# and linux/arm64 from ./Dockerfile (the Go adapter only).
-
+name: Optional release checks
+# The local release procedure is documented in docs/RELEASING.md.
+# This manual check has no publication privileges or registry steps.
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   test:
@@ -50,60 +36,3 @@ jobs:
           TRAIL_EVIDENCE_DIR: ${{ github.workspace }}/.trail-evidence
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
-
-  goreleaser:
-    name: GoReleaser
-    needs: [test]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - uses: goreleaser/goreleaser-action@v6
-        with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: release --clean
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  image:
-    name: Container image
-    needs: [test]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      # The tag without its leading v (v0.1.0 -> 0.1.0), as GoReleaser names
-      # the archives: records carry the same producer version either way.
-      - id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository_owner }}/trailsource
-          tags: |
-            type=semver,pattern={{version}}
-            type=raw,value=latest
-          labels: |
-            org.opencontainers.image.title=trailsource
-            org.opencontainers.image.description=Read-only OPC UA source adapter that seals every observation as a Trail Evidence Record
-            org.opencontainers.image.licenses=Apache-2.0
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            VERSION=${{ steps.version.outputs.version }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
