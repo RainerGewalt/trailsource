@@ -19,6 +19,18 @@ import (
 type VariableNode struct {
 	NodeID *ua.NodeID
 	Item   inventory.Item
+	// ValueRank and ArrayDimensions are read only when BrowseOptions.Shape is
+	// set (browse --snapshot-out). nil means "not read", which is not the same
+	// as a scalar (-1) or an empty dimension list. They are not part of
+	// inventory.Item, so run, its records and its state files stay unchanged.
+	ValueRank       *int32
+	ArrayDimensions *[]uint32
+}
+
+// BrowseOptions are optional parts of a browse that run never asks for.
+type BrowseOptions struct {
+	// Shape additionally reads ValueRank and ArrayDimensions of every variable.
+	Shape bool
 }
 
 // BrowseResult is the outcome of one browse.
@@ -31,6 +43,10 @@ type BrowseResult struct {
 	Visited int
 	// Requests counts Browse, BrowseNext and Read service calls.
 	Requests int
+	// Skipped lists the browse paths (sorted, without duplicates) of nodes the
+	// session was not allowed to read or browse. A node that vanished during
+	// the browse is not listed: it is simply no longer part of the address space.
+	Skipped []string
 }
 
 // BrowseVariables walks the address space from each root along HasComponent,
@@ -51,7 +67,13 @@ type BrowseResult struct {
 // Errors that concern a single node (unknown node, access denied) skip that
 // node only.
 func BrowseVariables(ctx context.Context, client *opcua.Client, roots []*ua.NodeID, maxDepth, maxNodes int, namespaces []string) (BrowseResult, error) {
-	return browseTree(ctx, &sessionSpace{client: client, namespaces: namespaces}, roots, maxDepth, maxNodes, namespaces)
+	return BrowseVariablesWith(ctx, client, roots, maxDepth, maxNodes, namespaces, BrowseOptions{})
+}
+
+// BrowseVariablesWith is BrowseVariables with optional parts. With the zero
+// BrowseOptions it sends exactly the requests BrowseVariables sends.
+func BrowseVariablesWith(ctx context.Context, client *opcua.Client, roots []*ua.NodeID, maxDepth, maxNodes int, namespaces []string, opts BrowseOptions) (BrowseResult, error) {
+	return browseTree(ctx, &sessionSpace{client: client, namespaces: namespaces, shape: opts.Shape}, roots, maxDepth, maxNodes, namespaces)
 }
 
 // nodeRef is a node as a parent's Browse result describes it.
@@ -65,10 +87,13 @@ type nodeRef struct {
 // varAttrs are the attributes read for a Variable node.
 type varAttrs struct {
 	Unreadable      bool // the read failed for this node; it is skipped
+	Denied          bool // with Unreadable: the session was not allowed to read it
 	Description     string
 	AccessLevel     *uint8
 	UserAccessLevel *uint8
 	DataType        string
+	ValueRank       *int32    // only when shape attributes were requested
+	ArrayDimensions *[]uint32 // only when shape attributes were requested; empty list = read, none given
 }
 
 // addressSpace is what the walker needs from a session. sessionSpace
@@ -79,8 +104,15 @@ type addressSpace interface {
 	// Children returns the forward HasComponent, Organizes and HasProperty
 	// targets of each node, in that reference order.
 	Children(ctx context.Context, ids []*ua.NodeID) ([][]nodeRef, error)
-	// VariableAttributes reads description, access levels and data type.
+	// VariableAttributes reads description, access levels and data type
+	// (and ValueRank and ArrayDimensions when the space was asked for them).
 	VariableAttributes(ctx context.Context, ids []*ua.NodeID) ([]varAttrs, error)
+}
+
+// browseDenier is implemented by an address space that can tell which nodes it
+// was not allowed to browse. Only the snapshot path looks at the answer.
+type browseDenier interface {
+	deniedBrowse() []string // node ids (ua.NodeID.String()) whose references were refused
 }
 
 func browseTree(ctx context.Context, as addressSpace, roots []*ua.NodeID, maxDepth, maxNodes int, namespaces []string) (BrowseResult, error) {
@@ -90,7 +122,7 @@ func browseTree(ctx context.Context, as addressSpace, roots []*ua.NodeID, maxDep
 	if maxNodes <= 0 {
 		maxNodes = 1000
 	}
-	w := &walker{as: as, maxDepth: maxDepth, maxNodes: maxNodes, visited: map[string]bool{}, namespaces: namespaces}
+	w := &walker{as: as, maxDepth: maxDepth, maxNodes: maxNodes, visited: map[string]bool{}, namespaces: namespaces, pathOf: map[string]string{}, skipped: map[string]string{}}
 	for _, root := range roots {
 		if w.truncated {
 			break
@@ -121,6 +153,7 @@ func browseTree(ctx context.Context, as addressSpace, roots []*ua.NodeID, maxDep
 			kids = k[0]
 		}
 		w.rootNorm = inventory.NormalizeNodeID(root.String(), w.uri(root.Namespace()))
+		w.pathOf[key] = key // a root has no browse path of its own
 		if err := w.enter(ctx, ref, "", "", 0, attrs, kids); err != nil {
 			return BrowseResult{}, err
 		}
@@ -136,7 +169,35 @@ func browseTree(ctx context.Context, as addressSpace, roots []*ua.NodeID, maxDep
 	if c, isCounter := as.(interface{ requestCount() int }); isCounter {
 		requests = c.requestCount()
 	}
-	return BrowseResult{Nodes: out, Truncated: w.truncated, Visited: len(w.visited), Requests: requests}, nil
+	return BrowseResult{Nodes: out, Truncated: w.truncated, Visited: len(w.visited), Requests: requests, Skipped: w.skippedPaths()}, nil
+}
+
+// skippedPaths returns the sorted, de-duplicated paths of nodes the session
+// was not allowed to read (collected during the walk) or to browse (reported
+// by the address space).
+func (w *walker) skippedPaths() []string {
+	set := map[string]bool{}
+	for _, p := range w.skipped {
+		set[p] = true
+	}
+	if d, can := w.as.(browseDenier); can {
+		for _, key := range d.deniedBrowse() {
+			// Only nodes the walk actually entered count; a prefetch for a
+			// node that was later cut off by maxNodes is not a gap.
+			if p, known := w.pathOf[key]; known && p != "" {
+				set[p] = true
+			}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for p := range set {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
 }
 
 type walker struct {
@@ -147,7 +208,9 @@ type walker struct {
 	namespaces []string
 	out        []VariableNode
 	truncated  bool
-	rootNorm   string // NodeId of the current browse root in URI form
+	rootNorm   string            // NodeId of the current browse root in URI form
+	pathOf     map[string]string // browse path of every entered node, by node id
+	skipped    map[string]string // path of every variable the session may not read, by node id
 }
 
 func (w *walker) uri(ns uint16) string {
@@ -267,9 +330,13 @@ func (w *walker) enter(ctx context.Context, ref nodeRef, parentPath, parentNorm 
 		a := attrsByKey[key]
 		if a.Unreadable {
 			log.Printf("browse: skip unreadable node=%s", key)
+			if _, listed := w.skipped[key]; a.Denied && !listed {
+				w.skipped[key] = joinPath(path, k.Name) // first path wins, like for visited nodes
+			}
 			continue
 		}
 		w.visited[key] = true
+		w.pathOf[key] = joinPath(path, k.Name)
 		var next []nodeRef
 		if grandkids != nil {
 			next = grandkids[i]
@@ -306,7 +373,7 @@ func (w *walker) variable(ref nodeRef, path, norm string, a varAttrs) VariableNo
 		item.UserAccessLevel = *a.UserAccessLevel
 		item.UserWritable = ua.AccessLevelType(*a.UserAccessLevel)&ua.AccessLevelTypeCurrentWrite != 0
 	}
-	return VariableNode{NodeID: ref.ID, Item: item}
+	return VariableNode{NodeID: ref.ID, Item: item, ValueRank: a.ValueRank, ArrayDimensions: a.ArrayDimensions}
 }
 
 // Batch sizes stay well below common server operation limits
@@ -321,12 +388,53 @@ var childReferenceTypes = []uint32{id.HasComponent, id.Organizes, id.HasProperty
 
 // sessionSpace implements addressSpace on an OPC UA session.
 type sessionSpace struct {
-	client     *opcua.Client
+	client     readClient
 	namespaces []string
 	requests   int
+	shape      bool            // also read ValueRank and ArrayDimensions
+	denied     map[string]bool // nodes whose references the server refused for this session
+}
+
+// readClient is the part of an OPC UA client a browse uses: attribute reads
+// and reference browsing. Nothing else (no Write, Call or subscription) is
+// reachable from sessionSpace.
+type readClient interface {
+	Read(ctx context.Context, req *ua.ReadRequest) (*ua.ReadResponse, error)
+	Browse(ctx context.Context, req *ua.BrowseRequest) (*ua.BrowseResponse, error)
+	BrowseNext(ctx context.Context, req *ua.BrowseNextRequest) (*ua.BrowseNextResponse, error)
 }
 
 func (s *sessionSpace) requestCount() int { return s.requests }
+
+func (s *sessionSpace) deniedBrowse() []string {
+	out := make([]string, 0, len(s.denied))
+	for k := range s.denied {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *sessionSpace) deny(id *ua.NodeID) {
+	if s.denied == nil {
+		s.denied = map[string]bool{}
+	}
+	s.denied[id.String()] = true
+}
+
+// accessDenied reports whether a status means "this session may not", as
+// opposed to a node that does not exist or a transport problem.
+func accessDenied(err error) bool {
+	var code ua.StatusCode
+	if !errors.As(err, &code) {
+		return false
+	}
+	switch code {
+	case ua.StatusBadUserAccessDenied, ua.StatusBadNotReadable, ua.StatusBadSecurityModeInsufficient:
+		return true
+	}
+	return false
+}
 
 func (s *sessionSpace) Describe(ctx context.Context, nid *ua.NodeID) (nodeRef, error) {
 	s.requests++
@@ -370,6 +478,9 @@ func (s *sessionSpace) Children(ctx context.Context, ids []*ua.NodeID) ([][]node
 					return nil, err
 				}
 				log.Printf("browse: children failed node=%s err=%v", ids[start], err)
+				if accessDenied(err) {
+					s.deny(ids[start])
+				}
 				continue
 			}
 			// A service error that is not about the connection (for example
@@ -381,6 +492,9 @@ func (s *sessionSpace) Children(ctx context.Context, ids []*ua.NodeID) ([][]node
 						return nil, err
 					}
 					log.Printf("browse: children failed node=%s err=%v", ids[i], err)
+					if accessDenied(err) {
+						s.deny(ids[i])
+					}
 				}
 			}
 		}
@@ -418,6 +532,9 @@ func (s *sessionSpace) browseChunk(ctx context.Context, ids []*ua.NodeID, out []
 		n := i / len(childReferenceTypes)
 		if r.StatusCode != ua.StatusOK {
 			log.Printf("browse: children failed node=%s ref=%d status=%s", ids[n], childReferenceTypes[i%len(childReferenceTypes)], r.StatusCode)
+			if accessDenied(r.StatusCode) {
+				s.deny(ids[n])
+			}
 			continue
 		}
 		refs := r.References
@@ -450,6 +567,17 @@ func (s *sessionSpace) browseChunk(ctx context.Context, ids []*ua.NodeID, out []
 
 var variableAttributeIDs = []ua.AttributeID{ua.AttributeIDDescription, ua.AttributeIDAccessLevel, ua.AttributeIDUserAccessLevel, ua.AttributeIDDataType}
 
+// shapeAttributeIDs are appended per node only when the shape is requested,
+// so a browse without it sends exactly the same Read requests as before.
+var shapeAttributeIDs = []ua.AttributeID{ua.AttributeIDValueRank, ua.AttributeIDArrayDimensions}
+
+func (s *sessionSpace) attributeIDs() []ua.AttributeID {
+	if !s.shape {
+		return variableAttributeIDs
+	}
+	return append(append([]ua.AttributeID{}, variableAttributeIDs...), shapeAttributeIDs...)
+}
+
 func (s *sessionSpace) VariableAttributes(ctx context.Context, ids []*ua.NodeID) ([]varAttrs, error) {
 	out := make([]varAttrs, len(ids))
 	for start := 0; start < len(ids); start += readBatch {
@@ -465,6 +593,7 @@ func (s *sessionSpace) VariableAttributes(ctx context.Context, ids []*ua.NodeID)
 					}
 					log.Printf("browse: attributes failed node=%s err=%v", ids[i], err)
 					out[i].Unreadable = true
+					out[i].Denied = accessDenied(err)
 				}
 			}
 		}
@@ -474,8 +603,9 @@ func (s *sessionSpace) VariableAttributes(ctx context.Context, ids []*ua.NodeID)
 
 func (s *sessionSpace) readChunk(ctx context.Context, ids []*ua.NodeID, out []varAttrs) error {
 	req := &ua.ReadRequest{TimestampsToReturn: ua.TimestampsToReturnNeither}
+	attrIDs := s.attributeIDs()
 	for _, nid := range ids {
-		for _, a := range variableAttributeIDs {
+		for _, a := range attrIDs {
 			req.NodesToRead = append(req.NodesToRead, &ua.ReadValueID{NodeID: nid, AttributeID: a})
 		}
 	}
@@ -488,7 +618,7 @@ func (s *sessionSpace) readChunk(ctx context.Context, ids []*ua.NodeID, out []va
 		return fmt.Errorf("read returned %d results for %d attributes", len(res.Results), len(req.NodesToRead))
 	}
 	for i := range ids {
-		r := res.Results[i*len(variableAttributeIDs):]
+		r := res.Results[i*len(attrIDs):]
 		a := varAttrs{}
 		if ok(r[0]) {
 			if lt, isLT := r[0].Value.Value().(*ua.LocalizedText); isLT && lt != nil {
@@ -523,9 +653,34 @@ func (s *sessionSpace) readChunk(ctx context.Context, ids []*ua.NodeID, out []va
 				log.Printf("browse: node=%s data type unreadable (%s), recorded without data type", ids[i], StatusName(r[3].Status))
 			}
 		}
+		if s.shape {
+			a.ValueRank, a.ArrayDimensions = shapeOf(r[4], r[5])
+		}
 		out[i] = a
 	}
 	return nil
+}
+
+// shapeOf decodes ValueRank and ArrayDimensions. A failed read leaves the
+// value nil ("not read"); a good read without dimensions is an empty list.
+func shapeOf(rank, dims *ua.DataValue) (*int32, *[]uint32) {
+	var vr *int32
+	if rank != nil && rank.Status == ua.StatusOK && rank.Value != nil {
+		if v, isInt := rank.Value.Value().(int32); isInt {
+			vr = &v
+		}
+	}
+	var ad *[]uint32
+	if dims != nil && dims.Status == ua.StatusOK {
+		list := []uint32{}
+		if dims.Value != nil {
+			if v, isList := dims.Value.Value().([]uint32); isList {
+				list = append(list, v...)
+			}
+		}
+		ad = &list
+	}
+	return vr, ad
 }
 
 // nodeLevelStatus lists service results that concern one node only. Every

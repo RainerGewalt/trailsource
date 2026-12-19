@@ -53,14 +53,24 @@ func TestIsConnectionError(t *testing.T) {
 // fakeSpace is an in-memory address space. Node ids are their string names
 // in namespace ns (default 1); BrowseNames are the names unless renamed.
 type fakeSpace struct {
-	class    map[string]ua.NodeClass
-	children map[string][]string
-	fail     map[string]error  // VariableAttributes error per node
-	childErr error             // returned by every Children call when set
-	calls    []int             // batch size of every Children call
-	ns       uint16            // namespace index of every node and BrowseName
-	rename   map[string]string // BrowseName override per node id
-	reverse  bool              // return references in reverse order
+	class     map[string]ua.NodeClass
+	children  map[string][]string
+	fail      map[string]error  // VariableAttributes error per node
+	childErr  error             // returned by every Children call when set
+	calls     []int             // batch size of every Children call
+	ns        uint16            // namespace index of every node and BrowseName
+	rename    map[string]string // BrowseName override per node id
+	reverse   bool              // return references in reverse order
+	childDeny map[string]bool   // nodes whose references the session may not browse
+	shape     map[string]int32  // ValueRank per node; set means shape attributes are read
+}
+
+func (f *fakeSpace) deniedBrowse() []string {
+	var out []string
+	for name := range f.childDeny {
+		out = append(out, ua.NewStringNodeID(f.nsIndex(), name).String())
+	}
+	return out
 }
 
 func (f *fakeSpace) nsIndex() uint16 {
@@ -92,6 +102,9 @@ func (f *fakeSpace) Children(_ context.Context, ids []*ua.NodeID) ([][]nodeRef, 
 	}
 	out := make([][]nodeRef, len(ids))
 	for i, id := range ids {
+		if f.childDeny[id.StringID()] {
+			continue
+		}
 		kids := f.children[id.StringID()]
 		for j := range kids {
 			c := kids[j]
@@ -112,9 +125,21 @@ func (f *fakeSpace) VariableAttributes(_ context.Context, ids []*ua.NodeID) ([]v
 				return nil, err
 			}
 			out[i].Unreadable = true
+			out[i].Denied = accessDenied(err)
 			continue
 		}
 		out[i].DataType = "float64"
+		if f.shape != nil {
+			vr := int32(-1)
+			if v, set := f.shape[id.StringID()]; set {
+				vr = v
+			}
+			dims := []uint32{}
+			if vr > 0 {
+				dims = make([]uint32, vr)
+			}
+			out[i].ValueRank, out[i].ArrayDimensions = &vr, &dims
+		}
 	}
 	return out, nil
 }

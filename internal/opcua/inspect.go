@@ -26,11 +26,54 @@ type Inspection struct {
 	Requests    int              `json:"requests"`
 	Took        string           `json:"took"`
 	Items       []inventory.Item `json:"items"`
+
+	// Skipped lists the browse paths the session was not allowed to read or
+	// browse. Filled only by InspectWith with Snapshot set; not part of the
+	// browse --json output, which stays as in 0.1.5.
+	Skipped []string `json:"-"`
+	// Shape holds ValueRank and ArrayDimensions by NodeId (as in Items), read
+	// only by InspectWith with Snapshot set.
+	Shape map[string]Shape `json:"-"`
+	// MaxDepth and MaxNodes are the browse limits the inspection used.
+	MaxDepth int `json:"-"`
+	MaxNodes int `json:"-"`
+}
+
+// Shape is the array form of a variable: nil fields were not read.
+type Shape struct {
+	ValueRank       *int32
+	ArrayDimensions *[]uint32
+}
+
+// InspectOptions select optional parts of an inspection.
+type InspectOptions struct {
+	// Snapshot also reads ValueRank and ArrayDimensions and collects the
+	// nodes the session may not read or browse (browse --snapshot-out).
+	Snapshot bool
+}
+
+// SessionSummary is the part of the session description that a snapshot
+// file carries: how the session was secured, never with what.
+type SessionSummary struct {
+	Auth           string
+	SecurityPolicy string
+	SecurityMode   string
+}
+
+// SessionSummary returns how the inspection's session was secured.
+func (in *Inspection) SessionSummary() SessionSummary {
+	return SessionSummary{Auth: in.Session.Auth, SecurityPolicy: in.Session.SecurityPolicy, SecurityMode: in.Session.SecurityMode}
 }
 
 // Inspect connects as configured, browses once and closes the session. It
 // reads attributes and references only; it never writes and never subscribes.
 func Inspect(ctx context.Context, cfg *config.Config) (*Inspection, error) {
+	return InspectWith(ctx, cfg, InspectOptions{})
+}
+
+// InspectWith is Inspect with optional parts. With the zero options it is
+// exactly Inspect.
+func InspectWith(ctx context.Context, cfg *config.Config, opts InspectOptions) (*Inspection, error) {
 	client, info, err := dial(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
@@ -53,14 +96,26 @@ func Inspect(ctx context.Context, cfg *config.Config) (*Inspection, error) {
 	browseCtx, cancel := context.WithTimeout(ctx, cfg.BrowseTimeout())
 	defer cancel()
 	started := time.Now()
-	res, err := BrowseVariables(browseCtx, client, roots, cfg.Source.MaxDepth, cfg.Source.MaxNodes, namespaces)
+	res, err := BrowseVariablesWith(browseCtx, client, roots, cfg.Source.MaxDepth, cfg.Source.MaxNodes, namespaces, BrowseOptions{Shape: opts.Snapshot})
 	if err != nil {
 		return nil, fmt.Errorf("browse: %w", err)
 	}
+	return inspection(cfg, info, namespaces, res, opts, time.Since(started)), nil
+}
+
+func inspection(cfg *config.Config, info sessionInfo, namespaces []string, res BrowseResult, opts InspectOptions, took time.Duration) *Inspection {
 	items := inventoryItems(cfg.Source.ID, res.Nodes)
-	return &Inspection{Endpoint: cfg.Source.Endpoint, Session: info, Namespaces: namespaces, BrowseRoots: cfg.Source.BrowseRoots,
+	in := &Inspection{Endpoint: cfg.Source.Endpoint, Session: info, Namespaces: namespaces, BrowseRoots: cfg.Source.BrowseRoots,
 		Fingerprint: inventory.Fingerprint(items), Truncated: res.Truncated, Visited: res.Visited, Requests: res.Requests,
-		Took: time.Since(started).Round(time.Millisecond).String(), Items: items}, nil
+		Took: took.Round(time.Millisecond).String(), Items: items, MaxDepth: cfg.Source.MaxDepth, MaxNodes: cfg.Source.MaxNodes}
+	if opts.Snapshot {
+		in.Skipped = res.Skipped
+		in.Shape = make(map[string]Shape, len(res.Nodes))
+		for _, n := range res.Nodes {
+			in.Shape[n.Item.NodeID] = Shape{ValueRank: n.ValueRank, ArrayDimensions: n.ArrayDimensions}
+		}
+	}
+	return in
 }
 
 // Endpoint is one entry of a server's endpoint list.
