@@ -366,6 +366,9 @@ make demo-down
 trailsource run --config <file>                  run the OPC UA adapter
 trailsource endpoints <opc.tcp://...>            security policies, modes, token types, server certificate
 trailsource browse --config <file>               one read-only browse, optional --mapping-out [--force]
+trailsource browse --config <file> --snapshot-out <file>
+                                                 write a snapshot file of the address space for diff
+trailsource diff <old.json> <new.json>           compare two snapshot files; exit 0 same, 1 changed, 2 not comparable
 trailsource gen-cert --uri <urn>                 client certificate for Sign and SignAndEncrypt
 trailsource verify [--json] <journal>...         verify journals
 trailsource report <journal> [--html <file>]     readable report, text, HTML or --json

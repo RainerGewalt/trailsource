@@ -188,6 +188,89 @@ cosmetic edits do not create a new generation. The scenario
 `make scenario-server-restart` checks the first two rows and the added
 variables end to end against the simulator.
 
+## Snapshot files (`browse --snapshot-out`, `diff`)
+
+`trailsource browse --config <file> --snapshot-out <file>` writes one browse
+of a live server to a JSON file; `trailsource diff <old> <new>` compares two
+such files offline, without a broker. The file is a public interface,
+versioned by `snapshot_version`. It is not a record and does not change
+records, state files or the fingerprint: `run` neither reads nor writes it.
+
+```json
+{
+  "snapshot_version": 1,
+  "source_id": "plant-a-ext-01-extruder-01-opcua",
+  "endpoint": "opc.tcp://opcua-sim:4840/trailsource",
+  "browse_roots": ["nsu=urn:trailsource:sim:opcua;s=Plant"],
+  "fingerprint_version": 2,
+  "taken_at": "2026-12-19T17:54:27.512Z",
+  "fingerprint": "sha256:f276db9d...",
+  "truncated": false,
+  "browse_limits": {"max_depth": 8, "max_nodes": 5000},
+  "session": {"auth": "anonymous", "security_policy": "None", "security_mode": "None"},
+  "skipped": [],
+  "items": [
+    {"node_id": "ns=2;s=Plant.Line01.Extruder01.MeltTempC", "browse_path": "...", "...": "...",
+     "value_rank": -1, "array_dimensions": []}
+  ]
+}
+```
+
+| Member | Meaning |
+|---|---|
+| `snapshot_version` | `1`. A reader refuses other versions. Members may be added within version 1; readers ignore members they do not know. |
+| `source_id`, `endpoint`, `browse_roots`, `fingerprint_version`, `taken_at`, `fingerprint` | As in the state file of `run`; `fingerprint` is computed exactly as for inventory records, so a snapshot and an inventory record of the same server carry the same value. |
+| `truncated` | The browse stopped at `max_nodes`; the file does not hold the whole address space below the roots. |
+| `browse_limits` | `max_depth` and `max_nodes` of the browse. |
+| `session` | How the session was secured: auth kind, policy, mode. Never a user name, password, certificate, key or path, and nothing about the machine that ran the browse. |
+| `skipped` | Sorted browse paths of nodes the session was not allowed to read or browse (`BadUserAccessDenied`, `BadNotReadable`, `BadSecurityModeInsufficient`). Nodes that disappeared during the browse are not listed. |
+| `items` | The inventory items (as in `payload.nodes`), each with `value_rank` (`-1` scalar, `0` one or more dimensions, `n` exactly n dimensions) and `array_dimensions`. A missing member means "not read"; `0`, `-1` and `[]` are values and are always written. |
+
+A state file of `run` (`state/<source_id>.inventory.json`) is accepted as
+input as well. It has no array form, so `value_rank` and `array_dimensions`
+are not compared against it, and it lists no skipped nodes.
+
+**Comparison.** Nodes are matched by NodeId in URI form, so a reordered
+server and a renumbered namespace are no change. Every change has a kind,
+and `--fail-on` (default `added,removed,changed,shape`) names the kinds that
+make `diff` exit 1:
+
+| Kind | Reported when |
+|---|---|
+| `added` / `removed` | the node is only in the new / only in the old file |
+| `changed` | `browse_name`, `browse_path`, `normalized_path`, `node_class` or `data_type` differ |
+| `shape` | `value_rank` or `array_dimensions` differ (both files must have read them) |
+| `access` | `access_level` or `user_access_level` differ |
+| `description` | the description differs; listed, never fails |
+
+`--json` prints `diff` in the structure of `payload.diff`, both
+fingerprints, `reason_code` (the code an inventory record would carry:
+removed before changed before added), `namespaces` (`added`/`removed`
+URIs used by the items of only one file), `counts`, `fail_on`, `failed` and
+`notes`.
+
+**Comparability.** `diff` exits 2 and names the cause when the files
+cannot be compared: another `snapshot_version` or `fingerprint_version`,
+other browse roots, a truncated file, different `skipped` lists, a
+`fingerprint` that does not match the file's items (the file was edited or
+damaged), or a node listed twice. Equal `skipped` lists are comparable and
+are named in a note. `--allow-incomplete` lifts only `truncated` and
+different `skipped` lists; the lifted causes stay in the notes. Usage
+errors and unreadable files are exit 2 too; `verify` exits 1 for those.
+
+**What is a breaking change?** `diff` reports differences and makes no
+judgement. Typical effects on consumers:
+
+| Difference | Usual effect |
+|---|---|
+| `removed` | a consumer bound to the node gets no more values |
+| `changed` `data_type` | typed consumers fail to decode or convert silently |
+| `shape`, scalar to array (`value_rank` -1 to 1) | typed consumers expect one value and get a list |
+| `changed` `browse_path` (rename or move) | bindings by path or name break; bindings by NodeId may survive |
+| `access`, write access removed | a writer fails; readers are unaffected |
+| `added` | usually harmless; a new value nobody records yet |
+| `description` | none for machines |
+
 ## OPC UA: `source.bridge.restarted`
 
 The first record of every process start, with `chain_restart` and

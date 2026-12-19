@@ -10,4 +10,4 @@ site: demo
 line: demo
 device: server
 source:
-  endpoint: opc.tcp://localhost:4840/trailsource
+  endpoint: opc.tcp://127.0.0.1:4840/trailsource

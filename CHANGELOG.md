@@ -7,6 +7,29 @@ Keep a Changelog; versions follow Semantic Versioning.
 
 ### Added
 
+- `trailsource diff <old> <new>` compares two snapshot files of a live
+  server without a broker: nodes matched by NodeId with the namespace URI,
+  so a reordered or renumbered server is no change; text output with `+`,
+  `-`, `~` or `--json`; `--fail-on` chooses which kinds of change
+  (`added`, `removed`, `changed`, `shape`, `access`; default
+  `added,removed,changed,shape`) make it exit 1; exit 2 when the files
+  cannot be compared (truncated, different skipped nodes, other browse
+  roots, other format versions, a fingerprint that does not match the
+  items), with the cause named. `--allow-incomplete` accepts truncated
+  files and different skipped lists. State files of `run` are accepted as
+  input.
+- `trailsource browse --snapshot-out <file>` writes that snapshot file
+  (`snapshot_version: 1`, described in `docs/RECORD_MAPPING.md`). It adds
+  the array form of every variable (`value_rank`, `array_dimensions`),
+  read only for snapshots, so a change from scalar to array is reported as
+  kind `shape`; the browse limits; whether the browse was truncated; the
+  paths the session was not allowed to read or browse; and how the session
+  was secured, without credentials. `--force` now replaces an existing
+  snapshot file as well as an existing mapping file. `run`, its records,
+  its state files and the fingerprint are unchanged; its browse sends the
+  same requests as before.
+- `configs/browse-minimal.yaml`: the four values `browse` needs.
+
 - Release archives carry the full licence texts of every module linked
   into the binary and of the Go standard library in
   `third_party/licenses/`; the container image carries `LICENSE`, `NOTICE`
