@@ -2,11 +2,17 @@ package opcua
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gopcua/opcua/ua"
+
+	"github.com/RainerGewalt/trailsource/internal/config"
 )
 
 func TestSkippedListsOnlyAccessDeniedNodes(t *testing.T) {
@@ -141,5 +147,59 @@ func TestAccessDeniedClassification(t *testing.T) {
 		if accessDenied(err) {
 			t.Errorf("%v: not access denied", err)
 		}
+	}
+}
+
+// The snapshot file names how the session was secured, never with what, and
+// nothing about the machine that took it.
+func TestSnapshotFileCarriesNoSecrets(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := config.Parse([]byte("site: s\nline: l\ndevice: d\nsource:\n  id: src\n  endpoint: opc.tcp://plc.example:4840\n" +
+		"  auth: username\n  username: plant-reader\n  password: very-secret-pw\n  security_policy: Basic256Sha256\n  security_mode: SignAndEncrypt\n" +
+		"  certificate_file: " + dir + "/client-cert.der\n  private_key_file: " + dir + "/client-key.pem\n  pki_dir: " + dir + "/pki-dir\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &Adapter{cfg: cfg}
+	info := a.configuredSession()
+	info.ServerURI, info.ServerThumbprint = "urn:plc:server", "fa2042bc09ab10367af1d193405c3f25759ba023"
+	f := newFakeSpace()
+	f.shape = map[string]int32{}
+	res, err := browseTree(context.Background(), f, []*ua.NodeID{ua.NewStringNodeID(1, "root")}, 5, 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := inspection(cfg, info, []string{"http://opcfoundation.org/UA/"}, res, InspectOptions{Snapshot: true}, time.Second)
+	raw, err := json.Marshal(in.SnapshotFile(cfg.Source.ID, time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, _ := os.Hostname()
+	for _, secret := range []string{"plant-reader", "very-secret-pw", "client-cert.der", "client-key.pem", "pki-dir", dir, host} {
+		if secret != "" && strings.Contains(string(raw), secret) {
+			t.Errorf("snapshot contains %q:\n%s", secret, raw)
+		}
+	}
+	for _, want := range []string{`"auth":"username"`, `"security_mode":"SignAndEncrypt"`, `"value_rank":-1`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("snapshot lacks %s:\n%s", want, raw)
+		}
+	}
+}
+
+// sessionSpace can only reach the readClient methods (no Write, Call or
+// subscription); this pins that the interface stays this narrow.
+func TestSessionSpaceReachesOnlyReadAndBrowse(t *testing.T) {
+	typ := reflect.TypeOf((*readClient)(nil)).Elem()
+	var names []string
+	for i := 0; i < typ.NumMethod(); i++ {
+		names = append(names, typ.Method(i).Name)
+	}
+	if strings.Join(names, ",") != "Browse,BrowseNext,Read" {
+		t.Fatalf("the browse client interface grew: %v", names)
+	}
+	field, _ := reflect.TypeOf(sessionSpace{}).FieldByName("client")
+	if field.Type != typ {
+		t.Fatalf("sessionSpace.client is %v, want the read-only interface", field.Type)
 	}
 }

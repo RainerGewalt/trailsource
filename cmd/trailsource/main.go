@@ -23,6 +23,7 @@ import (
 	"github.com/RainerGewalt/trailsource/internal/mapping"
 	"github.com/RainerGewalt/trailsource/internal/opcua"
 	"github.com/RainerGewalt/trailsource/internal/report"
+	"github.com/RainerGewalt/trailsource/internal/snapshotfile"
 	"github.com/RainerGewalt/trailsource/internal/trust"
 )
 
@@ -62,9 +63,11 @@ Usage:
                                                       render a journal as a readable report
   trailsource endpoints [--json] [--timeout <d>] <opc.tcp://host:port/path>
                                                       list the server's endpoints and security modes
-  trailsource browse --config <file> [--json] [--mapping-out <file> [--force]]
+  trailsource browse --config <file> [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force]
                                                       browse once (read-only, no MQTT, no journal);
-                                                      --force replaces an existing mapping file
+                                                      --force replaces existing output files
+  trailsource diff [--json] [--fail-on <kinds>] [--allow-incomplete] <old.json> <new.json>
+                                                      compare two TrailSource snapshot files of a live server
   trailsource gen-cert --uri <urn> [--host <name>]... [--pki <dir>]
                                                       create a client certificate for Sign/SignAndEncrypt
   trailsource config-version --config <f>             print config_version of a config file
@@ -89,6 +92,8 @@ func main() {
 		os.Exit(endpointsCmd(os.Args[2:]))
 	case "browse":
 		os.Exit(browseCmd(os.Args[2:]))
+	case "diff":
+		os.Exit(diffCmd(os.Args[2:]))
 	case "gen-cert":
 		os.Exit(genCertCmd(os.Args[2:]))
 	case "config-version":
@@ -342,7 +347,17 @@ func browseCmd(args []string) int {
 	path := fs.String("config", "", "path to the YAML configuration (source section is used)")
 	asJSON := fs.Bool("json", false, "print the inspection as JSON")
 	mappingOut := fs.String("mapping-out", "", "write a mapping skeleton for the browsed nodes to this file")
-	force := fs.Bool("force", false, "with --mapping-out: replace an existing file")
+	snapshotOut := fs.String("snapshot-out", "", "write a snapshot file for trailsource diff to this file (also reads ValueRank and ArrayDimensions)")
+	force := fs.Bool("force", false, "with --mapping-out or --snapshot-out: replace an existing file")
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), `usage: trailsource browse --config <file> [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force]
+
+Browse the configured source once and print what the adapter would see.
+Read-only: the session only reads attributes and browses references; it
+never writes, calls methods or subscribes. No MQTT broker is contacted and
+no journal or state is written. Trust list and pin apply as for run.`)
+		fs.PrintDefaults()
+	}
 	if _, err := parseInterleaved(fs, args); err != nil {
 		return 2
 	}
@@ -356,18 +371,43 @@ func browseCmd(args []string) int {
 	}
 	// A mapping file may hold hand-written roles, units and scaling: it is
 	// replaced only on request, and that is checked before the browse.
-	if *mappingOut != "" && !*force {
-		if _, err := os.Stat(*mappingOut); err == nil {
-			fmt.Fprintf(os.Stderr, "browse: %s exists; it is not replaced (use --force to replace it, or choose another file)\n", *mappingOut)
+	if *mappingOut != "" && *snapshotOut != "" && *mappingOut == *snapshotOut {
+		fmt.Fprintln(os.Stderr, "browse: --mapping-out and --snapshot-out name the same file")
+		return 2
+	}
+	for _, out := range []string{*mappingOut, *snapshotOut} {
+		if out == "" || *force {
+			continue
+		}
+		if _, err := os.Stat(out); err == nil {
+			fmt.Fprintf(os.Stderr, "browse: %s exists; it is not replaced (use --force to replace it, or choose another file)\n", out)
 			return 1
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ins, err := opcua.Inspect(ctx, cfg)
+	ins, err := opcua.InspectWith(ctx, cfg, opcua.InspectOptions{Snapshot: *snapshotOut != ""})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "browse: %v\n", err)
 		return 1
+	}
+	if *snapshotOut != "" {
+		snap := ins.SnapshotFile(cfg.Source.ID, time.Now())
+		write := snapshotfile.Write
+		if *force {
+			write = snapshotfile.WriteForce
+		}
+		if err := write(*snapshotOut, snap); err != nil {
+			fmt.Fprintf(os.Stderr, "browse: snapshot: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "browse: wrote snapshot with %d variables to %s\n", len(snap.Items), *snapshotOut)
+		if ins.Truncated {
+			fmt.Fprintf(os.Stderr, "browse: the snapshot is truncated at max_nodes=%d; diff refuses it without --allow-incomplete\n", cfg.Source.MaxNodes)
+		}
+		if len(ins.Skipped) > 0 {
+			fmt.Fprintf(os.Stderr, "browse: %d node(s) could not be read or browsed with this session and are listed as skipped\n", len(ins.Skipped))
+		}
 	}
 	if *mappingOut != "" {
 		raw, err := mapping.Skeleton(ins.Items, cfg.Source.Endpoint, evidence.FormatTime(time.Now()))

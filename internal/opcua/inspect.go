@@ -10,7 +10,9 @@ import (
 	"github.com/gopcua/opcua/ua"
 
 	"github.com/RainerGewalt/trailsource/internal/config"
+	"github.com/RainerGewalt/trailsource/internal/evidence"
 	"github.com/RainerGewalt/trailsource/internal/inventory"
+	"github.com/RainerGewalt/trailsource/internal/snapshotfile"
 )
 
 // Inspection is the result of a one-shot browse without MQTT, journal or
@@ -50,6 +52,26 @@ type InspectOptions struct {
 	// Snapshot also reads ValueRank and ArrayDimensions and collects the
 	// nodes the session may not read or browse (browse --snapshot-out).
 	Snapshot bool
+}
+
+// SnapshotFile builds the snapshot file of this inspection (browse
+// --snapshot-out). It carries how the session was secured but nothing it was
+// secured with (no user name, password, certificate or key path) and nothing
+// about the machine that ran the browse.
+func (in *Inspection) SnapshotFile(sourceID string, takenAt time.Time) *snapshotfile.File {
+	s := in.SessionSummary()
+	f := &snapshotfile.File{
+		SnapshotVersion: snapshotfile.Version, SourceID: sourceID, Endpoint: in.Endpoint, BrowseRoots: in.BrowseRoots,
+		FingerprintVersion: inventory.FingerprintVersion, TakenAt: evidence.FormatTime(takenAt), Fingerprint: in.Fingerprint,
+		Truncated: in.Truncated, BrowseLimits: snapshotfile.Limits{MaxDepth: in.MaxDepth, MaxNodes: in.MaxNodes},
+		Session: &snapshotfile.Session{Auth: s.Auth, SecurityPolicy: s.SecurityPolicy, SecurityMode: s.SecurityMode},
+		Skipped: append([]string{}, in.Skipped...), Items: make([]snapshotfile.Item, 0, len(in.Items)),
+	}
+	for _, it := range in.Items {
+		sh := in.Shape[it.NodeID]
+		f.Items = append(f.Items, snapshotfile.Item{Item: it, ValueRank: sh.ValueRank, ArrayDimensions: sh.ArrayDimensions})
+	}
+	return f
 }
 
 // SessionSummary is the part of the session description that a snapshot

@@ -48,7 +48,7 @@ func TestUnknownCommandIsNamed(t *testing.T) {
 
 func TestHelpNamesTheEndpointsFlags(t *testing.T) {
 	_, stderr, _ := runCLI(t, t.TempDir(), "help")
-	for _, want := range []string{"endpoints [--json] [--timeout <d>]", "browse --config <file> [--json] [--mapping-out <file> [--force]]"} {
+	for _, want := range []string{"endpoints [--json] [--timeout <d>]", "browse --config <file> [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force]", "diff [--json] [--fail-on <kinds>]", "compare two TrailSource snapshot files of a live server"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("help lacks %q:\n%s", want, stderr)
 		}
@@ -123,5 +123,54 @@ func TestVerifyRefusesAnEmptyJournal(t *testing.T) {
 	stdout, _, code := runCLI(t, dir, "verify", "empty.jsonl")
 	if code != 1 || !strings.Contains(stdout, "EMPTY") || strings.Contains(stdout, ": OK") {
 		t.Fatalf("exit %d, stdout:\n%s", code, stdout)
+	}
+}
+
+// browse --snapshot-out does not replace an existing file without --force,
+// says so before it connects, and refuses the same file for both outputs.
+func TestSnapshotOutDoesNotOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "c.yaml")
+	if err := os.WriteFile(cfg, []byte(cliConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap := filepath.Join(dir, "baseline.json")
+	kept := []byte("{\"snapshot_version\": 1}\n")
+	if err := os.WriteFile(snap, kept, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runCLI(t, dir, "browse", "--config", cfg, "--snapshot-out", snap)
+	if code != 1 || !strings.Contains(stderr, "exists") || !strings.Contains(stderr, "--force") || strings.Contains(stderr, "connect") {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	if got, _ := os.ReadFile(snap); !bytes.Equal(got, kept) {
+		t.Fatalf("snapshot changed:\n%s", got)
+	}
+	_, stderr, code = runCLI(t, dir, "browse", "--config", cfg, "--snapshot-out", snap, "--force")
+	if code != 1 || strings.Contains(stderr, "--force") {
+		t.Fatalf("with --force: exit %d, stderr:\n%s", code, stderr)
+	}
+	_, stderr, code = runCLI(t, dir, "browse", "--config", cfg, "--snapshot-out", snap, "--mapping-out", snap, "--force")
+	if code != 2 || !strings.Contains(stderr, "same file") {
+		t.Fatalf("same file: exit %d, stderr:\n%s", code, stderr)
+	}
+}
+
+// The shipped minimal configuration loads: four values, no broker settings.
+func TestBrowseMinimalConfigLoads(t *testing.T) {
+	minimal, err := filepath.Abs(filepath.Join("..", "..", "configs", "browse-minimal.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := runCLI(t, t.TempDir(), "config-version", "--config", minimal)
+	if code != 0 || strings.TrimSpace(stdout) == "" {
+		t.Fatalf("exit %d, stdout %q, stderr:\n%s", code, stdout, stderr)
+	}
+}
+
+func TestBrowseHelpSaysReadOnly(t *testing.T) {
+	_, stderr, code := runCLI(t, t.TempDir(), "browse", "--help")
+	if code != 2 || !strings.Contains(stderr, "never writes, calls methods or subscribes") || !strings.Contains(stderr, "--snapshot-out") {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
 	}
 }

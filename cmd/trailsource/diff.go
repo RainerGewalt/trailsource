@@ -1,0 +1,214 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+
+	"github.com/RainerGewalt/trailsource/internal/inventory"
+	"github.com/RainerGewalt/trailsource/internal/snapshotfile"
+	"github.com/RainerGewalt/trailsource/internal/status"
+)
+
+// defaultFailOn is the snapshot-test semantics of E-05: every difference from
+// the baseline fails, except access levels and descriptions.
+const defaultFailOn = "added,removed,changed,shape"
+
+var failKinds = []string{snapshotfile.KindAdded, snapshotfile.KindRemoved, snapshotfile.KindChanged, snapshotfile.KindShape, snapshotfile.KindAccess}
+
+// diffOutput is the --json document of diff.
+type diffOutput struct {
+	Comparable     bool                     `json:"comparable"`
+	Problems       []snapshotfile.Problem   `json:"problems,omitempty"`
+	OldFingerprint string                   `json:"old_fingerprint"`
+	NewFingerprint string                   `json:"new_fingerprint"`
+	ReasonCode     string                   `json:"reason_code,omitempty"`
+	Diff           *inventory.Diff          `json:"diff,omitempty"`
+	Namespaces     *snapshotfile.Namespaces `json:"namespaces,omitempty"`
+	Counts         map[string]int           `json:"counts,omitempty"`
+	FailOn         []string                 `json:"fail_on"`
+	Failed         []string                 `json:"failed"`
+	Notes          []string                 `json:"notes,omitempty"`
+}
+
+func diffCmd(args []string) int {
+	return runDiff(args, os.Stdout, os.Stderr)
+}
+
+func runDiff(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	asJSON := fs.Bool("json", false, "print the comparison as JSON")
+	failOn := fs.String("fail-on", defaultFailOn, "kinds of change that make diff exit 1: any of "+strings.Join(failKinds, ","))
+	allowIncomplete := fs.Bool("allow-incomplete", false, "compare truncated snapshots and snapshots whose skipped lists differ")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, `usage: trailsource diff [--json] [--fail-on kinds] [--allow-incomplete] <old.json> <new.json>
+
+Compare two TrailSource snapshot files of a live server (written by
+browse --snapshot-out; state files of run are read as well). Nodes are
+matched by NodeId with the namespace URI, so a reordered or renumbered
+server is no change.
+
+Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
+2 usage error, unreadable file or files that cannot be compared
+(unlike verify, which exits 1 for an unreadable file).`)
+		fs.PrintDefaults()
+	}
+	files, err := parseInterleaved(fs, args)
+	if err != nil {
+		return 2
+	}
+	if len(files) != 2 {
+		fs.Usage()
+		return 2
+	}
+	kinds, err := parseFailOn(*failOn)
+	if err != nil {
+		fmt.Fprintf(stderr, "diff: %v\n", err)
+		return 2
+	}
+	oldF, err := snapshotfile.Read(files[0])
+	if err != nil {
+		fmt.Fprintf(stderr, "diff: %s: %v\n", files[0], err)
+		return 2
+	}
+	newF, err := snapshotfile.Read(files[1])
+	if err != nil {
+		fmt.Fprintf(stderr, "diff: %s: %v\n", files[1], err)
+		return 2
+	}
+	out := diffOutput{OldFingerprint: oldF.Fingerprint, NewFingerprint: newF.Fingerprint, FailOn: kinds, Failed: []string{}}
+	if problems := snapshotfile.Comparable(oldF, newF, *allowIncomplete); len(problems) > 0 {
+		out.Problems = problems
+		if *asJSON {
+			writeJSON(stdout, out)
+		}
+		for _, p := range problems {
+			fmt.Fprintf(stderr, "diff: not comparable (%s): %s\n", p.Code, p.Detail)
+		}
+		return 2
+	}
+	out.Comparable = true
+	out.Notes = notes(oldF, newF, *allowIncomplete)
+	res := snapshotfile.Compare(oldF, newF)
+	d := res.Diff
+	if d.Added == nil {
+		d.Added = []inventory.Item{}
+	}
+	if d.Removed == nil {
+		d.Removed = []inventory.Item{}
+	}
+	if d.Changed == nil {
+		d.Changed = []inventory.Change{}
+	}
+	out.Diff, out.Namespaces = &d, &res.Namespaces
+	out.Counts = map[string]int{snapshotfile.KindAdded: len(d.Added), snapshotfile.KindRemoved: len(d.Removed)}
+	changedNodes := map[string]bool{}
+	for _, c := range d.Changed {
+		out.Counts[snapshotfile.Kind(c.Field)]++
+		changedNodes[c.NodeID] = true
+	}
+	if !d.Empty() {
+		out.ReasonCode = status.Inventory(false, len(d.Added), len(d.Removed), len(changedNodes))
+	}
+	for _, k := range kinds {
+		if out.Counts[k] > 0 {
+			out.Failed = append(out.Failed, k)
+		}
+	}
+	if *asJSON {
+		writeJSON(stdout, out)
+	} else {
+		printDiff(stdout, out, files)
+	}
+	if len(out.Failed) > 0 {
+		return 1
+	}
+	return 0
+}
+
+func parseFailOn(s string) ([]string, error) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, part := range strings.Split(s, ",") {
+		k := strings.TrimSpace(part)
+		if k == "" || seen[k] {
+			continue
+		}
+		valid := false
+		for _, v := range failKinds {
+			valid = valid || v == k
+		}
+		if !valid {
+			return nil, fmt.Errorf("--fail-on: unknown kind %q (use %s; description never fails)", k, strings.Join(failKinds, ","))
+		}
+		seen[k] = true
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func notes(oldF, newF *snapshotfile.File, allowIncomplete bool) []string {
+	var out []string
+	if len(oldF.Skipped) > 0 && len(newF.Skipped) > 0 && strings.Join(oldF.Skipped, "\n") == strings.Join(newF.Skipped, "\n") {
+		out = append(out, fmt.Sprintf("both sessions skipped the same %d node(s) they were not allowed to see; changes there are not covered", len(oldF.Skipped)))
+	}
+	if allowIncomplete {
+		for _, p := range snapshotfile.Comparable(oldF, newF, false) {
+			out = append(out, "compared despite: "+p.Detail)
+		}
+	}
+	for name, f := range map[string]*snapshotfile.File{"old": oldF, "new": newF} {
+		if f.FromState {
+			out = append(out, name+" is a state file of run: it has no array form, so shape changes are not compared")
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func writeJSON(w io.Writer, v any) {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func printDiff(w io.Writer, out diffOutput, files []string) {
+	fmt.Fprintf(w, "old  %s  %s\n", files[0], out.OldFingerprint)
+	fmt.Fprintf(w, "new  %s  %s\n", files[1], out.NewFingerprint)
+	for _, n := range out.Notes {
+		fmt.Fprintf(w, "note %s\n", n)
+	}
+	d := out.Diff
+	if d.Empty() && len(out.Namespaces.Added) == 0 && len(out.Namespaces.Removed) == 0 {
+		fmt.Fprintln(w, "\nno change")
+		return
+	}
+	fmt.Fprintln(w)
+	for _, it := range d.Removed {
+		fmt.Fprintf(w, "- %-60s %s %s\n", it.BrowsePath, it.DataType, it.Key())
+	}
+	for _, it := range d.Added {
+		fmt.Fprintf(w, "+ %-60s %s %s\n", it.BrowsePath, it.DataType, it.Key())
+	}
+	for _, c := range d.Changed {
+		fmt.Fprintf(w, "~ %-60s %s: %q -> %q (%s)\n", c.NodeID, c.Field, c.Old, c.New, snapshotfile.Kind(c.Field))
+	}
+	for _, u := range out.Namespaces.Removed {
+		fmt.Fprintf(w, "- namespace %s\n", u)
+	}
+	for _, u := range out.Namespaces.Added {
+		fmt.Fprintf(w, "+ namespace %s\n", u)
+	}
+	fmt.Fprintf(w, "\n%d added, %d removed, %d changed, %d shape, %d access, %d description; reason %s\n",
+		out.Counts[snapshotfile.KindAdded], out.Counts[snapshotfile.KindRemoved], out.Counts[snapshotfile.KindChanged],
+		out.Counts[snapshotfile.KindShape], out.Counts[snapshotfile.KindAccess], out.Counts[snapshotfile.KindDescription], out.ReasonCode)
+	if len(out.Failed) > 0 {
+		fmt.Fprintf(w, "fails on: %s\n", strings.Join(out.Failed, ","))
+	}
+}

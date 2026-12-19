@@ -1,0 +1,13 @@
+# Smallest configuration for "trailsource browse" and "browse --snapshot-out".
+# browse needs only these four values; it contacts no MQTT broker and writes
+# no journal or state. site, line and device are placeholders here: diff does
+# not compare them. Point endpoint at your server (here: the bundled
+# simulator on this machine, `make demo` or sim/opcua/main.py).
+#
+#   trailsource browse --config configs/browse-minimal.yaml --snapshot-out baseline.json
+#   trailsource diff baseline.json current.json
+site: demo
+line: demo
+device: server
+source:
+  endpoint: opc.tcp://localhost:4840/trailsource
