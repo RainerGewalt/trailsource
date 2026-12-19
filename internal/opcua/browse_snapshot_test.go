@@ -203,3 +203,120 @@ func TestSessionSpaceReachesOnlyReadAndBrowse(t *testing.T) {
 		t.Fatalf("sessionSpace.client is %v, want the read-only interface", field.Type)
 	}
 }
+
+func TestShapeOfRejectsImplausibleDimensions(t *testing.T) {
+	good := func(v any) *ua.DataValue { return &ua.DataValue{Status: ua.StatusOK, Value: ua.MustVariant(v)} }
+	huge := make([]uint32, maxArrayDimensions+1)
+	if _, ad := shapeOf(good(int32(-1)), good(huge)); ad != nil {
+		t.Fatal("an overlong dimension list must be recorded as not read")
+	}
+	if _, ad := shapeOf(good(int32(2)), good([]uint32{3})); ad != nil {
+		t.Fatal("a dimension list that contradicts the value rank must be recorded as not read")
+	}
+	if _, ad := shapeOf(good(int32(1)), good([]int32{3})); ad != nil {
+		t.Fatal("a dimension list of another type must be recorded as not read, not as empty")
+	}
+	if vr, _ := shapeOf(good(uint32(1)), nil); vr != nil {
+		t.Fatal("a value rank of another type must be recorded as not read")
+	}
+	vr, ad := shapeOf(good(int32(2)), good([]uint32{3, 4}))
+	if vr == nil || *vr != 2 || ad == nil || len(*ad) != 2 {
+		t.Fatalf("a plausible shape is kept: %v %v", vr, ad)
+	}
+	if _, ad := shapeOf(good(int32(-1)), &ua.DataValue{Status: ua.StatusOK}); ad == nil || len(*ad) != 0 {
+		t.Fatal("a good read without dimensions is an empty list")
+	}
+}
+
+// shapeClient answers reads per node (value rank = length of the string id)
+// and can deny single attributes or browsing, as real servers do.
+type shapeClient struct {
+	recordingClient
+	denyAttr  ua.AttributeID
+	denyNodes map[string]bool
+	browseErr ua.StatusCode
+}
+
+func (c *shapeClient) Read(ctx context.Context, req *ua.ReadRequest) (*ua.ReadResponse, error) {
+	res, _ := c.recordingClient.Read(ctx, req)
+	for i, r := range req.NodesToRead {
+		name := r.NodeID.StringID()
+		switch {
+		case c.denyNodes[name] && r.AttributeID == c.denyAttr:
+			res.Results[i] = &ua.DataValue{Status: ua.StatusBadUserAccessDenied}
+		case r.AttributeID == ua.AttributeIDValueRank:
+			res.Results[i].Value = ua.MustVariant(int32(len(name)))
+		case r.AttributeID == ua.AttributeIDArrayDimensions:
+			res.Results[i].Value = ua.MustVariant(make([]uint32, len(name)))
+		}
+	}
+	return res, nil
+}
+
+func (c *shapeClient) Browse(_ context.Context, req *ua.BrowseRequest) (*ua.BrowseResponse, error) {
+	c.browses++
+	res := &ua.BrowseResponse{}
+	for range req.NodesToBrowse {
+		res.Results = append(res.Results, &ua.BrowseResult{StatusCode: c.browseErr})
+	}
+	return res, nil
+}
+
+func TestShapeIsDecodedPerNodeInABatch(t *testing.T) {
+	ids := []*ua.NodeID{ua.NewStringNodeID(1, "a"), ua.NewStringNodeID(1, "bb"), ua.NewStringNodeID(1, "ccc")}
+	got, err := (&sessionSpace{client: &shapeClient{}, shape: true}).VariableAttributes(context.Background(), ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range got {
+		if a.ValueRank == nil || int(*a.ValueRank) != i+1 || a.ArrayDimensions == nil || len(*a.ArrayDimensions) != i+1 || a.DataType == "" {
+			t.Fatalf("node %d decoded from the wrong slot: %+v", i, a)
+		}
+	}
+}
+
+func TestPerAttributeDenialIsSkippedOnlyOnTheSnapshotPath(t *testing.T) {
+	ids := []*ua.NodeID{ua.NewStringNodeID(1, "a"), ua.NewStringNodeID(1, "bb")}
+	c := &shapeClient{denyAttr: ua.AttributeIDDataType, denyNodes: map[string]bool{"bb": true}}
+	got, err := (&sessionSpace{client: c, shape: true}).VariableAttributes(context.Background(), ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Denied || !got[1].Denied || got[1].Unreadable {
+		t.Fatalf("snapshot path: want bb denied but recorded: %+v", got)
+	}
+	got, err = (&sessionSpace{client: c}).VariableAttributes(context.Background(), ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[1].Denied || got[1].Unreadable || got[1].DataType != "" {
+		t.Fatalf("run path must stay as in 0.1.5 (recorded without data type): %+v", got[1])
+	}
+}
+
+func TestBrowseFailureMarksTheNode(t *testing.T) {
+	for _, tc := range []struct {
+		status ua.StatusCode
+		listed bool
+	}{{ua.StatusBadUserAccessDenied, true}, {ua.StatusBadNoContinuationPoints, true}, {ua.StatusBadNodeIDUnknown, false}} {
+		s := &sessionSpace{client: &shapeClient{browseErr: tc.status}}
+		if _, err := s.Children(context.Background(), []*ua.NodeID{ua.NewStringNodeID(1, "obj")}); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(s.deniedBrowse()) == 1; got != tc.listed {
+			t.Errorf("%v: listed %v, want %v", tc.status, got, tc.listed)
+		}
+	}
+}
+
+func TestPartlyDeniedVariableIsRecordedAndSkipped(t *testing.T) {
+	f := newFakeSpace()
+	f.partDeny = map[string]bool{"b1": true}
+	res, err := browseTree(context.Background(), f, []*ua.NodeID{ua.NewStringNodeID(1, "root")}, 5, 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(res.Skipped, ",") != "root.b.b1" || !strings.Contains(strings.Join(paths(res), ","), "root.b.b1") {
+		t.Fatalf("skipped %v, nodes %v", res.Skipped, paths(res))
+	}
+}

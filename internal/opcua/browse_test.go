@@ -62,6 +62,7 @@ type fakeSpace struct {
 	rename    map[string]string // BrowseName override per node id
 	reverse   bool              // return references in reverse order
 	childDeny map[string]bool   // nodes whose references the session may not browse
+	partDeny  map[string]bool   // variables recorded although some attributes were denied
 	shape     map[string]int32  // ValueRank per node; set means shape attributes are read
 }
 
@@ -129,6 +130,7 @@ func (f *fakeSpace) VariableAttributes(_ context.Context, ids []*ua.NodeID) ([]v
 			continue
 		}
 		out[i].DataType = "float64"
+		out[i].Denied = f.partDeny[id.StringID()]
 		if f.shape != nil {
 			vr := int32(-1)
 			if v, set := f.shape[id.StringID()]; set {

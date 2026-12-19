@@ -72,9 +72,7 @@
       "normalized_path": "nsu=urn:trailsource:sim:opcua;s=Plant/{urn:trailsource:sim:opcua}Line01/{urn:trailsource:sim:opcua}Extruder01/{urn:trailsource:sim:opcua}MeltTempC",
       "entity_key": "extruder-01/plant-line01-extruder01-melttempc",
       "value_rank": 1,
-      "array_dimensions": [
-        4
-      ]
+      "array_dimensions": []
     },
     {
       "node_id": "ns=2;s=Plant.Line01.Extruder01.ZoneTemps",

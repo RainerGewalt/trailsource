@@ -87,7 +87,7 @@ type nodeRef struct {
 // varAttrs are the attributes read for a Variable node.
 type varAttrs struct {
 	Unreadable      bool // the read failed for this node; it is skipped
-	Denied          bool // with Unreadable: the session was not allowed to read it
+	Denied          bool // the session was not allowed to read it (or some of its attributes, snapshot path)
 	Description     string
 	AccessLevel     *uint8
 	UserAccessLevel *uint8
@@ -153,7 +153,7 @@ func browseTree(ctx context.Context, as addressSpace, roots []*ua.NodeID, maxDep
 			kids = k[0]
 		}
 		w.rootNorm = inventory.NormalizeNodeID(root.String(), w.uri(root.Namespace()))
-		w.pathOf[key] = key // a root has no browse path of its own
+		w.pathOf[key] = w.rootNorm // a root has no browse path; its NodeId in URI form survives a renumber
 		if err := w.enter(ctx, ref, "", "", 0, attrs, kids); err != nil {
 			return BrowseResult{}, err
 		}
@@ -335,6 +335,9 @@ func (w *walker) enter(ctx context.Context, ref nodeRef, parentPath, parentNorm 
 			}
 			continue
 		}
+		if _, listed := w.skipped[key]; a.Denied && !listed {
+			w.skipped[key] = joinPath(path, k.Name) // recorded, but partly hidden from this session
+		}
 		w.visited[key] = true
 		w.pathOf[key] = joinPath(path, k.Name)
 		var next []nodeRef
@@ -415,6 +418,16 @@ func (s *sessionSpace) deniedBrowse() []string {
 	return out
 }
 
+// incomplete records a node whose references could not be browsed, unless it
+// simply no longer exists: its subtree is missing from this browse.
+func (s *sessionSpace) incomplete(id *ua.NodeID, err error) {
+	var code ua.StatusCode
+	if errors.As(err, &code) && NodeGone(code) {
+		return
+	}
+	s.deny(id)
+}
+
 func (s *sessionSpace) deny(id *ua.NodeID) {
 	if s.denied == nil {
 		s.denied = map[string]bool{}
@@ -478,9 +491,7 @@ func (s *sessionSpace) Children(ctx context.Context, ids []*ua.NodeID) ([][]node
 					return nil, err
 				}
 				log.Printf("browse: children failed node=%s err=%v", ids[start], err)
-				if accessDenied(err) {
-					s.deny(ids[start])
-				}
+				s.incomplete(ids[start], err)
 				continue
 			}
 			// A service error that is not about the connection (for example
@@ -492,9 +503,7 @@ func (s *sessionSpace) Children(ctx context.Context, ids []*ua.NodeID) ([][]node
 						return nil, err
 					}
 					log.Printf("browse: children failed node=%s err=%v", ids[i], err)
-					if accessDenied(err) {
-						s.deny(ids[i])
-					}
+					s.incomplete(ids[i], err)
 				}
 			}
 		}
@@ -532,9 +541,7 @@ func (s *sessionSpace) browseChunk(ctx context.Context, ids []*ua.NodeID, out []
 		n := i / len(childReferenceTypes)
 		if r.StatusCode != ua.StatusOK {
 			log.Printf("browse: children failed node=%s ref=%d status=%s", ids[n], childReferenceTypes[i%len(childReferenceTypes)], r.StatusCode)
-			if accessDenied(r.StatusCode) {
-				s.deny(ids[n])
-			}
+			s.incomplete(ids[n], r.StatusCode)
 			continue
 		}
 		refs := r.References
@@ -580,8 +587,14 @@ func (s *sessionSpace) attributeIDs() []ua.AttributeID {
 
 func (s *sessionSpace) VariableAttributes(ctx context.Context, ids []*ua.NodeID) ([]varAttrs, error) {
 	out := make([]varAttrs, len(ids))
-	for start := 0; start < len(ids); start += readBatch {
-		end := min(start+readBatch, len(ids))
+	batch := readBatch
+	if s.shape {
+		// Same number of operations per Read as without the shape
+		// attributes, so a server's operation limit is met the same way.
+		batch = readBatch * len(variableAttributeIDs) / len(s.attributeIDs())
+	}
+	for start := 0; start < len(ids); start += batch {
+		end := min(start+batch, len(ids))
 		if err := s.readChunk(ctx, ids[start:end], out[start:end]); err != nil {
 			if IsConnectionError(err) {
 				return nil, err
@@ -655,13 +668,28 @@ func (s *sessionSpace) readChunk(ctx context.Context, ids []*ua.NodeID, out []va
 		}
 		if s.shape {
 			a.ValueRank, a.ArrayDimensions = shapeOf(r[4], r[5])
+			// Snapshot path only: a node whose attributes the session may not
+			// read is still recorded (as run records it), but it is listed as
+			// skipped, so diff does not compare what one session could not see.
+			for _, dv := range r[:len(attrIDs)] {
+				if dv != nil && accessDenied(dv.Status) && !a.Unreadable {
+					a.Denied = true
+				}
+			}
 		}
 		out[i] = a
 	}
 	return nil
 }
 
-// shapeOf decodes ValueRank and ArrayDimensions. A failed read leaves the
+// maxArrayDimensions bounds the ArrayDimensions list a server may report. OPC
+// UA servers in practice use a handful of dimensions; a longer list (or one
+// that contradicts ValueRank) is treated as not read rather than stored, so a
+// hostile server cannot inflate memory and the snapshot file through it.
+const maxArrayDimensions = 32
+
+// shapeOf decodes ValueRank (Int32) and ArrayDimensions (UInt32 array). A
+// failed read, a value of another type or an implausible list leaves the
 // value nil ("not read"); a good read without dimensions is an empty list.
 func shapeOf(rank, dims *ua.DataValue) (*int32, *[]uint32) {
 	var vr *int32
@@ -672,13 +700,22 @@ func shapeOf(rank, dims *ua.DataValue) (*int32, *[]uint32) {
 	}
 	var ad *[]uint32
 	if dims != nil && dims.Status == ua.StatusOK {
-		list := []uint32{}
+		var raw any
 		if dims.Value != nil {
-			if v, isList := dims.Value.Value().([]uint32); isList {
-				list = append(list, v...)
+			raw = dims.Value.Value()
+		}
+		switch v := raw.(type) {
+		case nil:
+			ad = &[]uint32{}
+		case []uint32:
+			plausible := len(v) <= maxArrayDimensions && (vr == nil || *vr <= 0 || len(v) == 0 || int(*vr) == len(v))
+			if plausible {
+				list := append([]uint32{}, v...)
+				ad = &list
+			} else {
+				log.Printf("browse: implausible ArrayDimensions (%d entries, value rank %v), recorded as not read", len(v), vr)
 			}
 		}
-		ad = &list
 	}
 	return vr, ad
 }

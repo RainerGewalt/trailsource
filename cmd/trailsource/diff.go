@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/RainerGewalt/trailsource/internal/inventory"
 	"github.com/RainerGewalt/trailsource/internal/snapshotfile"
@@ -71,16 +73,19 @@ Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 		fmt.Fprintf(stderr, "diff: %v\n", err)
 		return 2
 	}
-	oldF, err := snapshotfile.Read(files[0])
-	if err != nil {
-		fmt.Fprintf(stderr, "diff: %s: %v\n", files[0], err)
-		return 2
+	var loaded [2]*snapshotfile.File
+	for i, name := range files {
+		f, err := snapshotfile.Read(name)
+		if err != nil {
+			fmt.Fprintf(stderr, "diff: %s: %v\n", safe(name), safe(err.Error()))
+			if *asJSON {
+				writeJSON(stdout, diffOutput{FailOn: kinds, Failed: []string{}, Problems: []snapshotfile.Problem{{Code: "unreadable", Detail: name + ": " + err.Error()}}})
+			}
+			return 2
+		}
+		loaded[i] = f
 	}
-	newF, err := snapshotfile.Read(files[1])
-	if err != nil {
-		fmt.Fprintf(stderr, "diff: %s: %v\n", files[1], err)
-		return 2
-	}
+	oldF, newF := loaded[0], loaded[1]
 	out := diffOutput{OldFingerprint: oldF.Fingerprint, NewFingerprint: newF.Fingerprint, FailOn: kinds, Failed: []string{}}
 	if problems := snapshotfile.Comparable(oldF, newF, *allowIncomplete); len(problems) > 0 {
 		out.Problems = problems
@@ -88,13 +93,16 @@ Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 			writeJSON(stdout, out)
 		}
 		for _, p := range problems {
-			fmt.Fprintf(stderr, "diff: not comparable (%s): %s\n", p.Code, p.Detail)
+			fmt.Fprintf(stderr, "diff: not comparable (%s): %s\n", p.Code, safe(p.Detail))
 		}
 		return 2
 	}
 	out.Comparable = true
 	out.Notes = notes(oldF, newF, *allowIncomplete)
 	res := snapshotfile.Compare(oldF, newF)
+	if res.ShapeOneSided > 0 && !oldF.FromState && !newF.FromState {
+		out.Notes = append(out.Notes, fmt.Sprintf("the array form of %d node(s) was read in only one file; shape changes of those nodes are not compared", res.ShapeOneSided))
+	}
 	d := res.Diff
 	if d.Added == nil {
 		d.Added = []inventory.Item{}
@@ -149,13 +157,16 @@ func parseFailOn(s string) ([]string, error) {
 		seen[k] = true
 		out = append(out, k)
 	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("--fail-on names no kind; an empty list would never fail (use %s)", strings.Join(failKinds, ","))
+	}
 	sort.Strings(out)
 	return out, nil
 }
 
 func notes(oldF, newF *snapshotfile.File, allowIncomplete bool) []string {
 	var out []string
-	if len(oldF.Skipped) > 0 && len(newF.Skipped) > 0 && strings.Join(oldF.Skipped, "\n") == strings.Join(newF.Skipped, "\n") {
+	if len(oldF.Skipped) > 0 && len(newF.Skipped) > 0 && strings.Join(sorted(oldF.Skipped), "\n") == strings.Join(sorted(newF.Skipped), "\n") {
 		out = append(out, fmt.Sprintf("both sessions skipped the same %d node(s) they were not allowed to see; changes there are not covered", len(oldF.Skipped)))
 	}
 	if allowIncomplete {
@@ -165,7 +176,7 @@ func notes(oldF, newF *snapshotfile.File, allowIncomplete bool) []string {
 	}
 	for name, f := range map[string]*snapshotfile.File{"old": oldF, "new": newF} {
 		if f.FromState {
-			out = append(out, name+" is a state file of run: it has no array form, so shape changes are not compared")
+			out = append(out, name+" is a state file of run: it has no array form (shape changes are not compared), lists no skipped nodes and does not record whether its browse was truncated")
 		}
 	}
 	sort.Strings(out)
@@ -179,10 +190,10 @@ func writeJSON(w io.Writer, v any) {
 }
 
 func printDiff(w io.Writer, out diffOutput, files []string) {
-	fmt.Fprintf(w, "old  %s  %s\n", files[0], out.OldFingerprint)
-	fmt.Fprintf(w, "new  %s  %s\n", files[1], out.NewFingerprint)
+	fmt.Fprintf(w, "old  %s  %s\n", safe(files[0]), safe(out.OldFingerprint))
+	fmt.Fprintf(w, "new  %s  %s\n", safe(files[1]), safe(out.NewFingerprint))
 	for _, n := range out.Notes {
-		fmt.Fprintf(w, "note %s\n", n)
+		fmt.Fprintf(w, "note %s\n", safe(n))
 	}
 	d := out.Diff
 	if d.Empty() && len(out.Namespaces.Added) == 0 && len(out.Namespaces.Removed) == 0 {
@@ -191,19 +202,19 @@ func printDiff(w io.Writer, out diffOutput, files []string) {
 	}
 	fmt.Fprintln(w)
 	for _, it := range d.Removed {
-		fmt.Fprintf(w, "- %-60s %s %s\n", it.BrowsePath, it.DataType, it.Key())
+		fmt.Fprintf(w, "- %-60s %s %s\n", safe(it.BrowsePath), safe(it.DataType), safe(it.Key()))
 	}
 	for _, it := range d.Added {
-		fmt.Fprintf(w, "+ %-60s %s %s\n", it.BrowsePath, it.DataType, it.Key())
+		fmt.Fprintf(w, "+ %-60s %s %s\n", safe(it.BrowsePath), safe(it.DataType), safe(it.Key()))
 	}
 	for _, c := range d.Changed {
-		fmt.Fprintf(w, "~ %-60s %s: %q -> %q (%s)\n", c.NodeID, c.Field, c.Old, c.New, snapshotfile.Kind(c.Field))
+		fmt.Fprintf(w, "~ %-60s %s: %q -> %q (%s)\n", safe(c.NodeID), c.Field, c.Old, c.New, snapshotfile.Kind(c.Field))
 	}
 	for _, u := range out.Namespaces.Removed {
-		fmt.Fprintf(w, "- namespace %s\n", u)
+		fmt.Fprintf(w, "- namespace %s\n", safe(u))
 	}
 	for _, u := range out.Namespaces.Added {
-		fmt.Fprintf(w, "+ namespace %s\n", u)
+		fmt.Fprintf(w, "+ namespace %s\n", safe(u))
 	}
 	fmt.Fprintf(w, "\n%d added, %d removed, %d changed, %d shape, %d access, %d description; reason %s\n",
 		out.Counts[snapshotfile.KindAdded], out.Counts[snapshotfile.KindRemoved], out.Counts[snapshotfile.KindChanged],
@@ -211,4 +222,20 @@ func printDiff(w io.Writer, out diffOutput, files []string) {
 	if len(out.Failed) > 0 {
 		fmt.Fprintf(w, "fails on: %s\n", strings.Join(out.Failed, ","))
 	}
+}
+
+// safe quotes a string that comes from a server or a file when it holds
+// control characters, so it cannot move the cursor, recolour the terminal or
+// fake further lines of the output.
+func safe(s string) string {
+	if strings.IndexFunc(s, unicode.IsControl) < 0 {
+		return s
+	}
+	return strconv.Quote(s)
+}
+
+func sorted(s []string) []string {
+	out := append([]string{}, s...)
+	sort.Strings(out)
+	return out
 }

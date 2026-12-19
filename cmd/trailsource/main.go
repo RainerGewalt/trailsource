@@ -371,7 +371,7 @@ no journal or state is written. Trust list and pin apply as for run.`)
 	}
 	// A mapping file may hold hand-written roles, units and scaling: it is
 	// replaced only on request, and that is checked before the browse.
-	if *mappingOut != "" && *snapshotOut != "" && *mappingOut == *snapshotOut {
+	if *mappingOut != "" && *snapshotOut != "" && samePath(*mappingOut, *snapshotOut) {
 		fmt.Fprintln(os.Stderr, "browse: --mapping-out and --snapshot-out name the same file")
 		return 2
 	}
@@ -527,3 +527,16 @@ type multiFlag []string
 
 func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+// samePath reports whether two output paths name the same file: after
+// cleaning, or because they already exist as the same file.
+func samePath(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA == nil && errB == nil && absA == absB {
+		return true
+	}
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+}

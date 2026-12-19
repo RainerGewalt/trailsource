@@ -109,11 +109,14 @@ func write(path string, f *File, force bool) error {
 			}
 			return err
 		}
-		if _, err := out.Write(raw); err != nil {
-			out.Close()
-			return err
+		_, err = out.Write(raw)
+		if cerr := out.Close(); err == nil {
+			err = cerr
 		}
-		return out.Close()
+		if err != nil {
+			os.Remove(path) // ours (O_EXCL): leave no partial file that blocks the next run
+		}
+		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
@@ -222,7 +225,7 @@ func check(name string, f *File) []Problem {
 		seen[it.Key()] = true
 	}
 	if got := inventory.Fingerprint(f.InventoryItems()); got != f.Fingerprint {
-		out = append(out, Problem{Code: ProblemFingerprint, Detail: fmt.Sprintf("%s: stored fingerprint %s does not match its items (%s); the file was changed or is damaged", name, f.Fingerprint, got)})
+		out = append(out, Problem{Code: ProblemFingerprint, Detail: fmt.Sprintf("%s: stored fingerprint %s does not match its items (%s); the file was edited or is damaged (the check covers the fingerprinted fields only)", name, f.Fingerprint, got)})
 	}
 	if f.Truncated {
 		out = append(out, Problem{Code: ProblemTruncated, Incomplete: true, Detail: fmt.Sprintf("%s is truncated at max_nodes %d: it does not hold the whole address space", name, f.BrowseLimits.MaxNodes)})
@@ -302,6 +305,9 @@ type Namespaces struct {
 type Result struct {
 	Diff       inventory.Diff `json:"diff"`
 	Namespaces Namespaces     `json:"namespaces"`
+	// ShapeOneSided counts nodes in both files whose array form was read in
+	// only one of them; for those, a shape change cannot be seen.
+	ShapeOneSided int `json:"-"`
 }
 
 // Compare compares two comparable files. Nodes are matched by NodeId in URI
@@ -313,6 +319,7 @@ func Compare(oldF, newF *File) Result {
 	for _, it := range oldF.Items {
 		oldByKey[it.Key()] = it
 	}
+	oneSided := 0
 	for _, it := range newF.Items {
 		prev, both := oldByKey[it.Key()]
 		if !both {
@@ -320,6 +327,9 @@ func Compare(oldF, newF *File) Result {
 		}
 		if prev.Description != it.Description {
 			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: "description", Old: prev.Description, New: it.Description})
+		}
+		if (prev.ValueRank == nil) != (it.ValueRank == nil) || (prev.ArrayDimensions == nil) != (it.ArrayDimensions == nil) {
+			oneSided++
 		}
 		if prev.ValueRank != nil && it.ValueRank != nil && *prev.ValueRank != *it.ValueRank {
 			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: "value_rank", Old: fmt.Sprint(*prev.ValueRank), New: fmt.Sprint(*it.ValueRank)})
@@ -335,7 +345,7 @@ func Compare(oldF, newF *File) Result {
 		return d.Changed[i].NodeID < d.Changed[j].NodeID
 	})
 	oldNS, newNS := uris(oldF.Items), uris(newF.Items)
-	r := Result{Diff: d, Namespaces: Namespaces{Added: []string{}, Removed: []string{}}}
+	r := Result{Diff: d, Namespaces: Namespaces{Added: []string{}, Removed: []string{}}, ShapeOneSided: oneSided}
 	for u := range newNS {
 		if !oldNS[u] {
 			r.Namespaces.Added = append(r.Namespaces.Added, u)

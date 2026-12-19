@@ -150,9 +150,11 @@ func TestSnapshotOutDoesNotOverwrite(t *testing.T) {
 	if code != 1 || strings.Contains(stderr, "--force") {
 		t.Fatalf("with --force: exit %d, stderr:\n%s", code, stderr)
 	}
-	_, stderr, code = runCLI(t, dir, "browse", "--config", cfg, "--snapshot-out", snap, "--mapping-out", snap, "--force")
-	if code != 2 || !strings.Contains(stderr, "same file") {
-		t.Fatalf("same file: exit %d, stderr:\n%s", code, stderr)
+	for _, other := range []string{snap, "./baseline.json", filepath.Join(dir, ".", "baseline.json")} {
+		_, stderr, code = runCLI(t, dir, "browse", "--config", cfg, "--snapshot-out", snap, "--mapping-out", other, "--force")
+		if code != 2 || !strings.Contains(stderr, "same file") {
+			t.Fatalf("same file %s: exit %d, stderr:\n%s", other, code, stderr)
+		}
 	}
 }
 

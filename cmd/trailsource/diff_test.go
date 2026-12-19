@@ -91,8 +91,15 @@ func fixtures() map[string]any {
 	out["datatype.json"] = fixtureFile(dt...)
 
 	vr := baseItems(2, plantURI)
-	vr[2].ValueRank, vr[2].ArrayDimensions = i32(1), ud(4)
+	vr[2].ValueRank = i32(1) // only the value rank; the dimensions stay unknown-length ([])
 	out["valuerank.json"] = fixtureFile(vr...)
+
+	ar := baseItems(2, plantURI)
+	ar[2].ValueRank, ar[2].ArrayDimensions = i32(1), ud(4)
+	out["array.json"] = fixtureFile(ar...)
+
+	dup := baseItems(2, plantURI)
+	out["duplicate.json"] = fixtureFile(append(dup, dup[0])...)
 
 	acc := baseItems(2, plantURI)
 	acc[1].AccessLevel, acc[1].UserAccessLevel, acc[1].Writable, acc[1].UserWritable = 3, 3, true, true
@@ -212,8 +219,9 @@ func TestDiffFixtures(t *testing.T) {
 		// (3)
 		{name: "data type", args: []string{"base.json", "datatype.json"}, code: 1, reason: "source.node_changed", fields: []string{"data_type"}},
 		// (4)
-		{name: "value rank", args: []string{"base.json", "valuerank.json"}, code: 1, fields: []string{"array_dimensions", "value_rank"}},
-		{name: "value rank not failing", args: []string{"--fail-on", "added,removed,changed", "base.json", "valuerank.json"}, code: 0, fields: []string{"array_dimensions", "value_rank"}},
+		{name: "value rank", args: []string{"base.json", "valuerank.json"}, code: 1, fields: []string{"value_rank"}},
+		{name: "value rank not failing", args: []string{"--fail-on", "added,removed,changed", "base.json", "valuerank.json"}, code: 0, fields: []string{"value_rank"}},
+		{name: "scalar to array", args: []string{"base.json", "array.json"}, code: 1, fields: []string{"array_dimensions", "value_rank"}},
 		// (5)
 		{name: "access only", args: []string{"base.json", "access.json"}, code: 0, fields: []string{"access_level", "user_access_level"}},
 		{name: "access failing", args: []string{"--fail-on", "access", "base.json", "access.json"}, code: 1},
@@ -280,7 +288,7 @@ func TestDiffNamesTheNodes(t *testing.T) {
 	if c.Old != "Double" || c.New != "Float" || !strings.HasSuffix(c.NodeID, "MeltTempC") {
 		t.Fatalf("change: %+v", c)
 	}
-	out, _ = diffJSON(t, "base.json", "valuerank.json")
+	out, _ = diffJSON(t, "base.json", "array.json")
 	for _, c := range out.Diff.Changed {
 		if c.Field == "value_rank" && (c.Old != "-1" || c.New != "1") {
 			t.Fatalf("value rank: %+v", c)
@@ -321,6 +329,7 @@ func TestDiffRefusesIncomparableFiles(t *testing.T) {
 		{"base.json", "truncated.json", snapshotfile.ProblemTruncated, true},
 		{"base.json", "skipped.json", snapshotfile.ProblemSkipped, true},
 		{"base.json", "tampered.json", snapshotfile.ProblemFingerprint, false},
+		{"base.json", "duplicate.json", snapshotfile.ProblemDuplicate, false},
 	}
 	for _, c := range cases {
 		t.Run(c.code, func(t *testing.T) {
@@ -351,6 +360,8 @@ func TestDiffUsageErrorsAreExit2(t *testing.T) {
 		{"base.json"},
 		{"base.json", "base.json", "base.json"},
 		{"--fail-on", "everything", "base.json", "base.json"},
+		{"--fail-on", "", "base.json", "removed.json"},
+		{"--fail-on", " , ", "base.json", "removed.json"},
 		{"base.json", "missing.json"},
 		{"--no-such-flag", "base.json", "base.json"},
 	} {
@@ -449,5 +460,45 @@ func TestValueRankZeroAndMinusOneAreKept(t *testing.T) {
 	}
 	if err := snapshotfile.WriteForce(path, f); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A shape read on one side only is named, not silently passed.
+func TestDiffNamesOneSidedShape(t *testing.T) {
+	f := fixtures()["base.json"].(*snapshotfile.File)
+	f.Items[2].ValueRank, f.Items[2].ArrayDimensions = nil, nil
+	path := filepath.Join(t.TempDir(), "noshape.json")
+	if err := snapshotfile.Write(path, f); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, code := runDiffFiles("--json", filepath.Join(fixtureDir, "valuerank.json"), path)
+	var out diffOutput
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || !strings.Contains(strings.Join(out.Notes, " "), "array form of 1 node(s) was read in only one file") {
+		t.Fatalf("exit %d notes %v", code, out.Notes)
+	}
+}
+
+// Text from a server cannot inject terminal control sequences or lines.
+func TestDiffTextQuotesControlCharacters(t *testing.T) {
+	f := fixtures()["added.json"].(*snapshotfile.File)
+	f.Items[5].BrowsePath = "Evil\x1b[31m\nno change"
+	path := filepath.Join(t.TempDir(), "evil.json")
+	if err := snapshotfile.Write(path, f); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, _ := runDiffFiles(filepath.Join(fixtureDir, "base.json"), path)
+	if strings.Contains(stdout, "\x1b") || strings.Contains(stdout, "\nno change") {
+		t.Fatalf("control characters reached the output:\n%q", stdout)
+	}
+}
+
+// --json says why when a file cannot be read.
+func TestDiffJSONOnUnreadableFile(t *testing.T) {
+	out, code := diffJSON(t, "base.json", "missing.json")
+	if code != 2 || out.Comparable || len(out.Problems) != 1 || out.Problems[0].Code != "unreadable" {
+		t.Fatalf("exit %d %+v", code, out)
 	}
 }
