@@ -204,6 +204,11 @@ if [[ -n $RELEASE ]]; then
 fi
 
 # ---------------------------------------------------------------------------
+step "Compare two snapshots without a server (README, Try it without a server)"
+run_cli 1 '^fails on: added,changed,removed,shape$' "$ts" diff examples/interface-diff/before.json examples/interface-diff/after.json
+run_cli 0 '^no change$' "$ts" diff examples/interface-diff/before.json examples/interface-diff/before.json
+
+# ---------------------------------------------------------------------------
 step "Simulator environment (make sim-venv)"
 make sim-venv >"$work/logs/sim-venv.log" 2>&1 || fail "make sim-venv: $(tail -n 3 "$work/logs/sim-venv.log")"
 simpy="$clone/.demo/sim-venv/bin/python"
@@ -251,6 +256,15 @@ endpoint="opc.tcp://127.0.0.1:$OWN_OPC/trailsource"
 
 # Step 1: ask the server what it offers.
 run_cli 0 '^None +None .*anonymous' "$ts" endpoints "$endpoint"
+
+# docs/COMPARE_INTERFACES.md: two snapshots by address, without a
+# configuration, are no change; a smaller depth is refused, not reported.
+for snap in before after; do
+	run_cli 0 "wrote snapshot with [1-9][0-9]* variables" "$ts" browse "$endpoint" --snapshot-out "$own/$snap.json"
+done
+run_cli 0 '^no change$' "$ts" diff "$own/before.json" "$own/after.json"
+run_cli 0 'reached max_depth=3' "$ts" browse "$endpoint" --max-depth 3 --snapshot-out "$own/shallow.json"
+run_cli 2 'not comparable \(browse_depth\)' "$ts" diff "$own/before.json" "$own/shallow.json"
 
 # Step 5: copy the example. Left unchanged apart from the endpoint, run stops
 # at the mapping file, as the guide says.

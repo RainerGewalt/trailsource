@@ -5,12 +5,82 @@
 
 <h1 align="center">TrailSource</h1>
 
-What changed in my OPC UA data source? TrailSource is a read-only OPC UA
-adapter for integrators who need to know, months later, which address
-space a value belonged to, what changed on the server, and where data is
-missing and why. It seals every observation as a Trail Evidence Record
-into a local journal that `trailsource verify` checks offline, and
-publishes the records over MQTT.
+**Is the OPC UA interface still the one we agreed on?** After a controller
+or firmware update, a variable can be gone, have another data type, be an
+array instead of a single value, or no longer be writable. The server does
+not announce it, and the client that depends on it fails later.
+
+TrailSource takes a read-only snapshot of a server's variables and compares
+it with a later one. A server that only renumbered its namespaces or lists
+its nodes in another order counts as unchanged. Use it
+
+- before and after a controller or firmware update,
+- during commissioning, against the agreed state,
+- between FAT and SAT,
+- in an automated regression test: the exit code says whether something
+  changed.
+
+The comparison needs one binary: no configuration file, no MQTT broker, no
+database.
+
+## Try it without a server
+
+Two snapshots of a made-up extruder are in this repository and in every
+release archive, before and after a controller update:
+
+```sh
+trailsource diff examples/interface-diff/before.json examples/interface-diff/after.json
+```
+
+```
+old  examples/interface-diff/before.json  sha256:1e5c4a2a50c9b1afc9956fab083b7e07ef98e940db9ee33d8c394422ef8a93f8
+new  examples/interface-diff/after.json  sha256:a177046790528ebd2fe661421c8c47d00911f71acea12dc4e7a73a6b4a03e651
+
+- Plant.Extruder.OrderId                                       string nsu=urn:example:extruder;s=Plant.Extruder.OrderId
++ Plant.Extruder.BarrelZone02.TempActualC                      float64 nsu=urn:example:extruder;s=Plant.Extruder.BarrelZone02.TempActualC
+~ ns=3;s=Plant.Extruder.MeltPressureBar                        array_dimensions: "[]" -> "[4]" (shape)
+~ ns=3;s=Plant.Extruder.MeltPressureBar                        value_rank: "-1" -> "1" (shape)
+~ ns=3;s=Plant.Extruder.MeltTempC                              data_type: "float64" -> "float32" (changed)
+~ ns=3;s=Plant.Extruder.RecipeId                               access_level: "3" -> "1" (access)
+~ ns=3;s=Plant.Extruder.RecipeId                               user_access_level: "3" -> "1" (access)
+
+1 added, 1 removed, 1 changed, 2 shape, 2 access, 0 description; reason source.node_removed
+fails on: added,changed,removed,shape
+```
+
+`-` is gone, `+` is new, `~` has changed. `value_rank` from `-1` to `1` is a
+single value that became an array. The namespace also moved from index 2 to
+3 and the server lists its nodes in another order; neither is reported,
+because neither is a change. The exit code is 1. The lost write access of
+`RecipeId` is listed but does not fail by default (`--fail-on` chooses).
+
+## Compare your own server
+
+```sh
+trailsource browse opc.tcp://<your-server>:4840 --snapshot-out before.json
+# ... update the controller ...
+trailsource browse opc.tcp://<your-server>:4840 --snapshot-out after.json
+trailsource diff before.json after.json
+```
+
+`browse` only reads. This short form opens an anonymous session without
+encryption; for Sign, SignAndEncrypt or a login, put the settings in a file
+and use `browse --config`. `diff` works offline and exits 0 for no change, 1
+for a change and 2 when the two files cannot be compared, with the reason.
+[Compare two states of an OPC UA interface](docs/COMPARE_INTERFACES.md)
+covers secured servers, FAT and SAT, CI, and what a comparison cannot see.
+
+`diff` and `browse` with a server address are new in 0.2.0. Until it is
+released, build them from a clone: `make build` writes `bin/trailsource`.
+
+## Record continuously
+
+Two snapshots show that something changed between two days, not when.
+`trailsource run` stays connected. It is for integrators who need to know,
+months later, which address space a value belonged to, what changed on the
+server, and where data is missing and why. It seals every observation as a
+Trail Evidence Record into a local journal that `trailsource verify` checks
+offline, and publishes the records over MQTT.
 
 Status: v0.1, OPC UA only, read-only. The Modbus TCP and EtherNet/IP
 adapters in this repository are a preview and not part of the 0.1 gate
@@ -28,7 +98,7 @@ address-space generation.*
 A walk-through of one run, with its full output and what it does not
 show: [What changed in my OPC UA data source?](docs/what-changed-in-my-opc-ua-data-source.md)
 
-## Three questions this answers
+## Three questions the recording answers
 
 Each answer is one command, runs locally in about half a minute against the
 bundled simulator, and needs neither Grafana nor hardware nor Docker. Go
@@ -270,8 +340,8 @@ recording loop and save chain state before the journal):
 Binaries for Linux, macOS and Windows (amd64, arm64) are attached to every
 [release](https://github.com/RainerGewalt/trailsource/releases), with
 `checksums.txt`. Each archive holds `trailsource`, `LICENSE`, `NOTICE`,
-this README and `docs/CONNECT_YOUR_SERVER.md`: enough for a server of your
-own. The scenarios and the simulator behind the three questions above
+this README, `docs/COMPARE_INTERFACES.md`, `docs/CONNECT_YOUR_SERVER.md` and
+the two example snapshots: enough for a server of your own. The scenarios and the simulator behind the three questions above
 need a clone of the repository.
 
 With Go 1.26.12 or newer:
@@ -365,9 +435,9 @@ make demo-down
 ```
 trailsource run --config <file>                  run the OPC UA adapter
 trailsource endpoints <opc.tcp://...>            security policies, modes, token types, server certificate
-trailsource browse --config <file>               one read-only browse, optional --mapping-out [--force]
-trailsource browse --config <file> --snapshot-out <file>
-                                                 write a snapshot file of the address space for diff
+trailsource browse <opc.tcp://...> --snapshot-out <file>
+                                                 write a snapshot file for diff, without a configuration
+trailsource browse --config <file>               one read-only browse, optional --snapshot-out, --mapping-out [--force]
 trailsource diff <old.json> <new.json>           compare two snapshot files; exit 0 same, 1 changed, 2 not comparable
 trailsource gen-cert --uri <urn>                 client certificate for Sign and SignAndEncrypt
 trailsource verify [--json] <journal>...         verify journals

@@ -190,9 +190,10 @@ variables end to end against the simulator.
 
 ## Snapshot files (`browse --snapshot-out`, `diff`)
 
-`trailsource browse --config <file> --snapshot-out <file>` writes one browse
-of a live server to a JSON file; `trailsource diff <old> <new>` compares two
-such files offline, without a broker. The file is a public interface,
+`trailsource browse --snapshot-out <file>`, with a server address or
+`--config`, writes one browse of a live server to a JSON file; `trailsource
+diff <old> <new>` compares two such files offline, without a broker
+([COMPARE_INTERFACES.md](COMPARE_INTERFACES.md) is the guide). The file is a public interface,
 versioned by `snapshot_version`. It is not a record and does not change
 records, state files or the fingerprint: `run` neither reads nor writes it.
 
@@ -206,6 +207,7 @@ records, state files or the fingerprint: `run` neither reads nor writes it.
   "taken_at": "2026-12-19T17:54:27.512Z",
   "fingerprint": "sha256:f276db9d...",
   "truncated": false,
+  "depth_limited": false,
   "browse_limits": {"max_depth": 8, "max_nodes": 5000},
   "session": {"auth": "anonymous", "security_policy": "None", "security_mode": "None"},
   "skipped": [],
@@ -221,16 +223,18 @@ records, state files or the fingerprint: `run` neither reads nor writes it.
 | `snapshot_version` | `1`. A reader refuses other versions. Members may be added within version 1; readers ignore members they do not know. |
 | `source_id`, `endpoint`, `browse_roots`, `fingerprint_version`, `taken_at`, `fingerprint` | As in the state file of `run`; `fingerprint` is computed exactly as for inventory records, so a snapshot and an inventory record of the same server carry the same value. |
 | `truncated` | The browse stopped at `max_nodes`; the file does not hold the whole address space below the roots. |
+| `depth_limited` | The browse entered a node at `max_depth`, whose children it does not ask for; deeper nodes may be missing. Set as soon as that depth was reached, also when nothing lies below. A missing member means "not known". |
 | `browse_limits` | `max_depth` and `max_nodes` of the browse. |
 | `session` | How the session was secured: auth kind, policy, mode. Never a user name, password, certificate, key or path, and nothing about the machine that ran the browse. |
-| `skipped` | Sorted browse paths of nodes this browse could not fully see: variables the session was not allowed to read, or some of whose attributes it was not allowed to read (`BadUserAccessDenied`, `BadNotReadable`, `BadSecurityModeInsufficient`; such a variable is still in `items`, as `run` records it), and nodes whose references could not be browsed, whatever the reason, so their subtree is missing. A browse root is listed by its NodeId in URI form. Nodes that disappeared during the browse are not listed. |
+| `skipped` | Sorted browse paths of nodes this browse could not fully see: variables the session was not allowed to read, or some of whose attributes it was not allowed to read (`BadUserAccessDenied`, `BadNotReadable`, `BadSecurityModeInsufficient`; such a variable is still in `items`, as `run` records it), variables whose read or whose data type failed with another error, and nodes whose references could not be browsed, whatever the reason, so their subtree is missing. A browse root is listed by its NodeId in URI form. Nodes that disappeared during the browse are not listed. |
 | `items` | The inventory items (as in `payload.nodes`), each with `value_rank` (`-1` scalar, `0` one or more dimensions, `n` exactly n dimensions) and `array_dimensions`. A missing member means "not read"; `0`, `-1` and `[]` are values and are always written. |
 
 A state file of `run` (`state/<source_id>.inventory.json`) is accepted as
 input as well. It has no array form, so `value_rank` and `array_dimensions`
-are not compared against it; it lists no skipped nodes and does not record
-whether its browse was truncated (a truncated `run` only logs it), so check
-the adapter log before comparing one.
+are not compared against it; it lists no skipped nodes and records neither
+its `max_depth` nor whether its browse was truncated (a truncated `run` only
+logs it), so check the configuration and the adapter log before comparing
+one.
 
 Browse roots are compared as configured. Configure them with the namespace
 URI (`nsu=...;s=Plant`), not the index (`ns=2;s=Plant`): an index-form
@@ -260,7 +264,8 @@ URIs used by the items of only one file), `counts`, `fail_on`, `failed` and
 
 **Comparability.** `diff` exits 2 and names the cause when the files
 cannot be compared: another `snapshot_version` or `fingerprint_version`,
-other browse roots, a truncated file, different `skipped` lists, a
+other browse roots, a truncated file, another `max_depth` when at least one
+browse reached its limit (`browse_depth`), different `skipped` lists, a
 `fingerprint` that does not match the file's items, or a node listed twice.
 The fingerprint check is a consistency check over the fingerprinted fields
 (path, NodeId, node class, data type), not tamper protection: edits to
@@ -268,9 +273,18 @@ other members pass it, and anyone who can edit the file can recompute it.
 Keep baselines under version control. When the array form of a node was
 read in only one of the files, that node's shape is not compared and a note
 says how many nodes that concerns. Equal `skipped` lists are comparable and
-are named in a note. `--allow-incomplete` lifts only `truncated` and
-different `skipped` lists; the lifted causes stay in the notes. Usage
+are named in a note, and so are a reached `max_depth` and two sessions with
+another kind of login or security. `--allow-incomplete` lifts only
+`truncated`, `browse_depth` and different `skipped` lists; the lifted causes
+stay in the notes. Usage
 errors and unreadable files are exit 2 too; `verify` exits 1 for those.
+
+**Server diagnostics.** Everything below `Server.ServerDiagnostics` is in
+the file and in the fingerprint, but `diff` leaves it out, in `items` and in
+`skipped`. A server adds an object per connected client there, with a name
+and NodeIds of its own choosing, and the browse is such a client: two
+snapshots of an unchanged server would differ. When only these nodes differ,
+the fingerprints differ, `diff` reports no change and a note says why.
 
 **What is a breaking change?** `diff` reports differences and makes no
 judgement. Typical effects on consumers:

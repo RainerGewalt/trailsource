@@ -13,22 +13,34 @@ Keep a Changelog; versions follow Semantic Versioning.
   `-`, `~` or `--json`; `--fail-on` chooses which kinds of change
   (`added`, `removed`, `changed`, `shape`, `access`; default
   `added,removed,changed,shape`) make it exit 1; exit 2 when the files
-  cannot be compared (truncated, different skipped nodes, other browse
-  roots, other format versions, a fingerprint that does not match the
-  items), with the cause named. `--allow-incomplete` accepts truncated
-  files and different skipped lists. State files of `run` are accepted as
-  input.
+  cannot be compared (truncated, another `max_depth` that a browse
+  reached, different skipped nodes, other browse roots, other format
+  versions, a fingerprint that does not match the items), with the cause
+  named. `--allow-incomplete` accepts truncated files, different depths and
+  different skipped lists. The server's diagnostics object
+  (`Server.ServerDiagnostics`), which holds nodes per connected client, is
+  not compared. A note names sessions that differ in login or security.
+  State files of `run` are accepted as input.
+- `trailsource browse <opc.tcp://...> --snapshot-out <file>` takes a
+  snapshot without a configuration file: an anonymous session without
+  encryption, with `--root`, `--max-depth`, `--max-nodes` (default 10000)
+  and `--timeout`. It takes no password; an address that holds one is
+  refused. `--config` stays the way to a secured session or a login.
+- `examples/interface-diff`: two snapshots to try `diff` without a server,
+  in the repository and in the release archives, and the guide
+  `docs/COMPARE_INTERFACES.md`.
 - `trailsource browse --snapshot-out <file>` writes that snapshot file
   (`snapshot_version: 1`, described in `docs/RECORD_MAPPING.md`). It adds
   the array form of every variable (`value_rank`, `array_dimensions`),
   read only for snapshots, so a change from scalar to array is reported as
-  kind `shape`; the browse limits; whether the browse was truncated; the
-  paths the session was not allowed to read or browse; and how the session
+  kind `shape`; the browse limits; whether the browse was truncated or
+  reached `max_depth`; the paths that could not be read or browsed; and how the session
   was secured, without credentials. `--force` now replaces an existing
   snapshot file as well as an existing mapping file. `run`, its records,
   its state files and the fingerprint are unchanged; its browse sends the
   same requests as before.
-- `configs/browse-minimal.yaml`: the four values `browse` needs.
+- `configs/browse-minimal.yaml`: the four values `browse --config` needs.
+- `browse` refuses arguments it does not know; it used to ignore them.
 
 - Release archives carry the full licence texts of every module linked
   into the binary and of the Go standard library in

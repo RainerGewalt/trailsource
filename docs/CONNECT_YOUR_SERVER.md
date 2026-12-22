@@ -4,6 +4,10 @@ This guide takes an OPC UA server you can reach over TCP to a running,
 verified TrailSource journal. Every step before `trailsource run` is a
 single command that reads from the server and changes nothing on it.
 
+To compare two states of an interface you need no journal and, for an
+anonymous session without encryption, no configuration:
+[Compare two states of an OPC UA interface](COMPARE_INTERFACES.md).
+
 TrailSource is read-only in every configuration. It calls GetEndpoints,
 CreateSession, ActivateSession, Read, Browse, BrowseNext,
 CreateSubscription, CreateMonitoredItems, Publish, DeleteSubscriptions and

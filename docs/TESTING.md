@@ -21,7 +21,10 @@ nothing.
 list against generated certificate chains with and without revocation lists
 (`internal/trust`), the persistent chain position on temporary files
 (`internal/chain`), the report against a fixture journal
-(`internal/report`, `testdata/report`), the command line (`cmd/trailsource`).
+(`internal/report`, `testdata/report`), the command line (`cmd/trailsource`),
+the comparison of snapshot files against `testdata/diff` and the example the
+README shows, whose printed output is compared with the program's
+(`TestInterfaceDiffExample`).
 `make test`; needs nothing.
 
 Group commit (0.1.5, `docs/ARCHITECTURE.md`, "Decisions") is checked in
@@ -90,8 +93,8 @@ implementations; those are manual.
 
 **L5 First use.** `make first-use` (`scripts/first-use.sh`) walks through the
 README and `docs/CONNECT_YOUR_SERVER.md` as a new user would and stops at the
-first step that does not behave as documented: install, `make sim-venv`, the
-eight scenarios, the report, the guide for your own server (played by the
+first step that does not behave as documented: install, the comparison of
+two snapshots with and without a server, `make sim-venv`, the eight scenarios, the report, the guide for your own server (played by the
 bundled simulator, including the documented failure of an unchanged example
 configuration and a tampered copy of the journal), the Docker demo stack, and
 the reference verifier.
@@ -177,6 +180,19 @@ Recorded controls:
   when `stalled` ignores waiting responses, and
   `TestForwarderStampsArrivalWhileTheAdapterIsBusy` fails when the
   forwarder does not stamp the arrival.
+
+- False alarms of `diff`: against an unchanged simulator, a snapshot with
+  `max_depth` 16 and one with 3 used to give `19 removed` and exit 1. With
+  `depthsDiffer` returning false, `TestDiffRefusesIncomparableFiles` fails on
+  `browse_depth`; with a missing `depth_limited` taken for a complete browse,
+  it fails on `depth-16-unknown.json`; with the limit not recorded in the
+  walk, `TestDepthLimitIsNamed` fails. With the skipped list limited to
+  "access denied" again, `TestFailedReadsAreMarkedOnTheSnapshotPath` fails
+  for a failed node read and for a failed data type. With the server's
+  diagnostics compared, in the items or in the skipped list,
+  `TestDiffFixtures/client_sessions` fails. With an address that holds a
+  password accepted, `TestForBrowseRefusesCredentialsAndOtherAddresses`
+  fails. Each file was restored and compared afterwards.
 
 ## Commands
 
