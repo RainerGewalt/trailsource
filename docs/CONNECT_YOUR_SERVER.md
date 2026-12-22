@@ -321,6 +321,12 @@ every change; the file's hash travels in every record as
 mosquitto_sub -h <broker> -t 'trailsource/+/+/+/health' -v
 ```
 
+A login for the broker goes into `mqtt.username` and `mqtt.password`. One in
+the address (`tcp://user:password@host:1883`) works too and wins over these
+settings; the log shows only scheme, host and port of the address. Up to
+0.1.5 the log held the whole address, password included: if yours did,
+change that password and treat the old logs as confidential.
+
 The retained health message shows the state of the source as
 `last_event` and `last_seen` (see `docs/STATUS.md`):
 `source.connection_established` or `source.inventory_initial` with a
@@ -365,6 +371,8 @@ one, and the retained health message is replaced. The state file
 | `BadCertificateUriInvalid` | The certificate's URI SAN and the ApplicationURI differ; regenerate with `gen-cert --uri`. |
 | `BadIdentityTokenRejected`, `BadUserAccessDenied` at session level | Wrong user or token type not offered on that endpoint (`endpoints` lists the token types). |
 | `source.endpoint must not hold a user name or password` | The address contains an `@`. Use `source.auth: username` (step 4); write an `@` that belongs to the path as `%40`. |
+| `mqtt.broker is not a valid address` | A character in the login is not encoded: write `/` as `%2F`, `@` as `%40`, `:` as `%3A`, or use `mqtt.username` and `mqtt.password`, which take every character. |
+| `... text not shown` in an MQTT message of the log | The text held a part of the login or of the parameters of `mqtt.broker`, or the address cannot be read reliably. The type of the error is shown instead. |
 | `browse root ... unreadable: BadNodeIdUnknown` | The root NodeId does not exist; namespace indexes can differ between servers and firmware versions. |
 | `browse: ... context deadline exceeded` | Raise `browse_timeout_s` or narrow `browse_roots`. |
 | `monitor rejected ... BadTooManyMonitoredItems` in the log | The server limits monitored items per session; lower `max_nodes`. |

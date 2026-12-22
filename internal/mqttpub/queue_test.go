@@ -80,7 +80,7 @@ func next(t *testing.T, f *fakeTransport) sent {
 func TestFrozenBrokerCannotBlockEnqueueAndDropsAreCounted(t *testing.T) {
 	f := newFake()
 	f.hold.Store(true)
-	p := newPublisher(f, 1, "health", 2, time.Hour)
+	p := newPublisher(f, 1, "health", 2, time.Hour, redactor{})
 	defer p.Close()
 	if err := p.Publish("values", []byte("first")); err != nil {
 		t.Fatal(err)
@@ -133,7 +133,7 @@ func TestFrozenBrokerCannotBlockEnqueueAndDropsAreCounted(t *testing.T) {
 func TestDisconnectedRecordsAreNotReplayedAfterReconnect(t *testing.T) {
 	f := newFake()
 	f.connected.Store(false)
-	p := newPublisher(f, 1, "health", 8, time.Second)
+	p := newPublisher(f, 1, "health", 8, time.Second, redactor{})
 	defer p.Close()
 	for i := 0; i < 5; i++ {
 		if err := p.Publish("old", []byte("old")); err != nil {
@@ -163,7 +163,7 @@ func TestPublishTimeoutAndErrorAreUnconfirmedNotProvenLoss(t *testing.T) {
 			if !timeout {
 				f.err = errors.New("broker rejected write")
 			}
-			p := newPublisher(f, 1, "health", 4, 20*time.Millisecond)
+			p := newPublisher(f, 1, "health", 4, 20*time.Millisecond, redactor{})
 			defer p.Close()
 			if err := p.Publish("value", []byte("one")); err != nil {
 				t.Fatal(err)
@@ -183,7 +183,7 @@ func TestPublishTimeoutAndErrorAreUnconfirmedNotProvenLoss(t *testing.T) {
 func TestEnqueueCopiesCallerBytesAndPreservesOrder(t *testing.T) {
 	f := newFake()
 	f.hold.Store(true)
-	p := newPublisher(f, 1, "health", 4, time.Hour)
+	p := newPublisher(f, 1, "health", 4, time.Hour, redactor{})
 	defer p.Close()
 	_ = p.Publish("first", []byte("first"))
 	first := next(t, f)
@@ -201,7 +201,7 @@ func TestEnqueueCopiesCallerBytesAndPreservesOrder(t *testing.T) {
 func TestConcurrentEnqueueAndClose(t *testing.T) {
 	f := newFake()
 	f.hold.Store(true)
-	p := newPublisher(f, 1, "health", 8, time.Hour)
+	p := newPublisher(f, 1, "health", 8, time.Hour, redactor{})
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)

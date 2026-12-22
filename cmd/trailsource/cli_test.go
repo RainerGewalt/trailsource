@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -158,6 +159,39 @@ func TestLoginInTheEndpointStopsEveryCommand(t *testing.T) {
 					t.Errorf("files left behind: %v %v", files, err)
 				}
 			})
+		}
+	}
+}
+
+// A broker address that cannot be read stops run, and no part of it is
+// printed or written.
+func TestMalformedBrokerAddressIsNotPrinted(t *testing.T) {
+	for _, broker := range []string{"tcp://Reader:Ge/heim@127.0.0.1:1", "tcp://Reader%3AGeheim%40127.0.0.1:1", "ssl://Reader:Geheim%zz@127.0.0.1:1"} {
+		dir := t.TempDir()
+		cfg := "site: a\nline: b\ndevice: c\nsource:\n  endpoint: opc.tcp://127.0.0.1:1\nmqtt:\n  broker: '" + broker + "'\njournal:\n  enabled: true\n"
+		if err := os.WriteFile(filepath.Join(dir, "c.yaml"), []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr, code := runCLI(t, dir, "run", "--config", "c.yaml")
+		if code != 1 || !strings.Contains(stderr, "mqtt.broker is not a valid address") {
+			t.Errorf("exit %d\n%s%s", code, stdout, stderr)
+		}
+		all := stdout + stderr
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || d.Name() == "c.yaml" {
+				return err
+			}
+			raw, err := os.ReadFile(path)
+			all += string(raw)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range []string{"Reader", "Geheim", "heim", "127.0.0.1"} {
+			if strings.Contains(all, part) {
+				t.Errorf("%q is printed or written:\n%s", part, all)
+			}
 		}
 	}
 }

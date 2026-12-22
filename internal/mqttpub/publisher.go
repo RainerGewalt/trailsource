@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -20,7 +19,7 @@ import (
 
 // Options configures the publisher.
 type Options struct {
-	Broker   string
+	Broker   string // may hold a login, which the library uses; never log it, see redactor
 	ClientID string
 	Username string
 	Password string
@@ -37,11 +36,20 @@ type Options struct {
 	ServerName         string
 
 	OnConnect func()
+
+	connectWait time.Duration // for tests; 0 means 25 s
 }
 
 // New connects to the broker. It blocks until the first connection succeeded
 // or the timeout elapsed.
 func New(options Options) (*Publisher, error) {
+	if _, err := parseBroker(options.Broker); err != nil {
+		return nil, err
+	}
+	if options.connectWait == 0 {
+		options.connectWait = 25 * time.Second
+	}
+	hide := newRedactor(options)
 	co := mqtt.NewClientOptions().
 		AddBroker(options.Broker).
 		SetClientID(options.ClientID).
@@ -72,28 +80,28 @@ func New(options Options) (*Publisher, error) {
 		co.SetTLSConfig(tlsConfig)
 	}
 	co.SetOnConnectHandler(func(_ mqtt.Client) {
-		log.Printf("mqtt connected broker=%s client_id=%s", options.Broker, options.ClientID)
+		log.Printf("mqtt connected broker=%s client_id=%s", hide.address, options.ClientID)
 		if options.OnConnect != nil {
 			options.OnConnect()
 		}
 	})
 	co.SetConnectionLostHandler(func(_ mqtt.Client, err error) {
-		log.Printf("mqtt connection lost: %v", err)
+		log.Printf("mqtt connection lost: %v", hide.clean(err))
 	})
 
 	client := mqtt.NewClient(co)
 	token := client.Connect()
-	if !token.WaitTimeout(25 * time.Second) {
+	if !token.WaitTimeout(options.connectWait) {
 		// The adapter starts only with a broker: no record is sealed before
 		// this connection exists (docs/ARCHITECTURE.md, "Broker outage").
 		client.Disconnect(0)
-		return nil, fmt.Errorf("mqtt connect timeout: no connection to %s within 25 s; start the broker or correct mqtt.broker", options.Broker)
+		return nil, fmt.Errorf("mqtt connect timeout: no connection to %s within %.0f s; start the broker or correct mqtt.broker", hide.address, options.connectWait.Seconds())
 	}
 	if err := token.Error(); err != nil {
 		client.Disconnect(0)
-		return nil, fmt.Errorf("mqtt connect: %w", err)
+		return nil, fmt.Errorf("mqtt connect: %w", hide.clean(err))
 	}
-	return newPublisher(client, options.QoS, options.HealthTopic, 256, 15*time.Second), nil
+	return newPublisher(client, options.QoS, options.HealthTopic, 256, 15*time.Second, hide), nil
 }
 
 func createTLSConfig(options Options) (*tls.Config, error) {
@@ -132,17 +140,13 @@ func createTLSConfig(options Options) (*tls.Config, error) {
 	return tlsConfig, nil
 }
 
+// hostFromBrokerURL returns the host for the TLS server name, or nothing: a
+// part of an address that cannot be read must reach neither the handshake,
+// where the name travels in clear, nor a certificate error.
 func hostFromBrokerURL(broker string) string {
-	u, err := url.Parse(broker)
+	u, err := parseBroker(broker)
 	if err != nil {
 		return ""
 	}
-	if h := u.Hostname(); h != "" {
-		return h
-	}
-	h, _, err := net.SplitHostPort(broker)
-	if err == nil {
-		return h
-	}
-	return broker
+	return u.Hostname()
 }

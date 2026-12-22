@@ -20,6 +20,18 @@ Keep a Changelog; versions follow Semantic Versioning.
   a host, or one that cannot be parsed, now stops the start as well. No
   error message about `source.endpoint` repeats its value. `source.username`,
   `source.password` and `source.password_file` are unchanged.
+- A user name or password in `mqtt.broker`
+  (`tcp://user:password@host:1883`) still signs in, but no longer reaches
+  the log or an error message. Up to 0.1.5 the whole address was logged at
+  every connection and reconnection and quoted when no connection came
+  about; it did not reach the journal, the state file or MQTT. The log now
+  shows scheme, host and port only, never a path or parameters such as a
+  token. An address whose login cannot be told apart is not shown at all. An
+  error text of the MQTT library or the broker that holds a part of the
+  login or of the parameters is withheld; its type is named. An address that
+  cannot be parsed stops the start at once with a message that does not
+  repeat it. If you had a login in the address, change the password if
+  others can read the logs, and use `mqtt.username` and `mqtt.password`.
 
 ## 0.1.5 - 2026-12-17
 

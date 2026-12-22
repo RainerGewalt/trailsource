@@ -36,6 +36,7 @@ type Publisher struct {
 	stop         chan struct{}
 	done         chan struct{}
 	timeout      time.Duration
+	hide         redactor
 	mu           sync.Mutex
 	closed       bool
 	latestHealth []byte
@@ -45,8 +46,8 @@ type Publisher struct {
 	published    atomic.Uint64
 }
 
-func newPublisher(client transport, qos byte, health string, capacity int, timeout time.Duration) *Publisher {
-	p := &Publisher{client: client, qos: qos, health: health, queue: make(chan message, capacity), healthReady: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}), timeout: timeout}
+func newPublisher(client transport, qos byte, health string, capacity int, timeout time.Duration, hide redactor) *Publisher {
+	p := &Publisher{client: client, qos: qos, health: health, queue: make(chan message, capacity), healthReady: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}), timeout: timeout, hide: hide}
 	go p.run()
 	return p
 }
@@ -164,7 +165,7 @@ func (p *Publisher) send(topic string, body []byte, retain bool, stop <-chan str
 	defer timer.Stop()
 	select {
 	case <-token.Done():
-		return token.Error()
+		return p.hide.clean(token.Error())
 	case <-timer.C:
 		return fmt.Errorf("mqtt publish timeout topic=%s", topic)
 	case <-stop:

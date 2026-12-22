@@ -139,6 +139,17 @@ check that it is identical.
 
 Recorded controls:
 
+- `TestLoginInTheBrokerAddressWorksAndIsNotLogged`,
+  `TestTimeoutDoesNotShowTheLogin`, `TestAddressShownForTheBroker`,
+  `TestMalformedBrokerAddressIsNotRepeated`,
+  `TestLibraryErrorsDoNotCarryTheLogin` and
+  `TestPublishErrorsDoNotCarryTheLogin`: 22 mutations, each of which makes at
+  least one of them fail. Among them: the address logged or quoted as it is;
+  the error of `url.Parse` passed on; the TLS server name falling back to the
+  address; a misread address shown; an encoded, quoted or differently cased
+  spelling of a secret missed; the library's error wrapped or passed on when
+  a publish fails; the login no longer handed to the library; the reason of
+  a lost connection no longer logged.
 - `TestEndpointWithALoginIsRefused`, `TestLoginInTheEndpointStopsEveryCommand`
   and `TestOrdinaryEndpointsAreAccepted`: each of these makes at least one of
   them fail: no check of `source.endpoint`; only what `url.Parse` takes for a
