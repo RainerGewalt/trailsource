@@ -180,6 +180,14 @@ source:
 (only the path of a `password_file` is part of the configuration), so
 rotating them does not change the hash and the hash never contains them.
 Neither appears in records or logs; records carry only `auth: username`.
+
+A login does not belong in `source.endpoint`
+(`opc.tcp://user:password@host`): the address is written to the log, the
+journal, the state file and MQTT, and TrailSource never used a login in it to
+sign in. Such a configuration is refused at the start. Up to 0.1.5 it was
+accepted; if you used one, see "A password was in the endpoint address"
+below.
+
 With security mode `None` the password is protected only by the server's
 user token policy (usually encrypted with its certificate); prefer
 `SignAndEncrypt`. Use an account whose role grants read and browse only. The access levels the session saw (`access_level`,
@@ -325,6 +333,30 @@ After a few minutes:
 ./bin/trailsource report journal/<source-id>.jsonl --html report.html
 ```
 
+## A password was in the endpoint address
+
+Up to 0.1.5, `run` accepted `opc.tcp://user:password@host` and wrote the
+address, password included, wherever it writes the endpoint. This command
+lists the files that hold such an address:
+
+```sh
+grep -lE '"endpoint": ?"[^"]*@' journal/*.jsonl state/*.inventory.json
+```
+
+1. Change that password on the server. This is the step that counts: copies
+   of the old one cannot all be recalled. The address, password included, was
+   also sent to the server in clear.
+2. Take the login out of `source.endpoint` and, if the server needs one, set
+   `source.auth: username` as in step 4.
+3. Treat what was written before as confidential: journals, logs, state
+   files, HTML reports, mapping files from `browse --mapping-out`, and
+   whatever received the records over MQTT. Do not edit a journal to remove
+   the password: that breaks its hash chain, and `verify` reports it.
+
+After a start with the corrected address new records no longer hold the old
+one, and the retained health message is replaced. The state file
+`<source-id>.inventory.json` keeps it until the address space changes.
+
 ## When it does not work
 
 | Symptom | Likely cause |
@@ -332,6 +364,7 @@ After a few minutes:
 | `BadCertificateUntrusted`, `BadSecurityChecksFailed` on first connect | The server has not trusted the client certificate yet (step 3). |
 | `BadCertificateUriInvalid` | The certificate's URI SAN and the ApplicationURI differ; regenerate with `gen-cert --uri`. |
 | `BadIdentityTokenRejected`, `BadUserAccessDenied` at session level | Wrong user or token type not offered on that endpoint (`endpoints` lists the token types). |
+| `source.endpoint must not hold a user name or password` | The address contains an `@`. Use `source.auth: username` (step 4); write an `@` that belongs to the path as `%40`. |
 | `browse root ... unreadable: BadNodeIdUnknown` | The root NodeId does not exist; namespace indexes can differ between servers and firmware versions. |
 | `browse: ... context deadline exceeded` | Raise `browse_timeout_s` or narrow `browse_roots`. |
 | `monitor rejected ... BadTooManyMonitoredItems` in the log | The server limits monitored items per session; lower `max_nodes`. |

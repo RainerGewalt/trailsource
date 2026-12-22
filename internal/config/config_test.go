@@ -297,3 +297,90 @@ func TestMissingVariablesAreReportedEvenOnAParseError(t *testing.T) {
 		t.Fatalf("missing variables not reported with the parse error: %v", missing)
 	}
 }
+
+func withEndpoint(endpoint string) []byte {
+	return []byte("site: a\nline: b\ndevice: c\nsource:\n  endpoint: '" + endpoint + "'\n")
+}
+
+// source.endpoint ends up in the log, the journal, the state file and MQTT.
+// A login in it is refused in every spelling, and the refusal does not
+// repeat any part of it.
+func TestEndpointWithALoginIsRefused(t *testing.T) {
+	const login = "must not hold a user name or password"
+	for _, tc := range []struct{ name, endpoint, want string }{
+		{"user and password", "opc.tcp://Reader:Geheim@plc:4840/x", login},
+		{"user only", "opc.tcp://Reader@plc:4840", login},
+		{"password only", "opc.tcp://:Geheim@plc:4840", login},
+		{"empty login", "opc.tcp://@plc:4840", login},
+		{"encoded", "opc.tcp://Reader%40dom:Ge%3Aheim%2F1@plc:4840", login},
+		{"unencoded @", "opc.tcp://Reader:Ge@heim@plc:4840", login},
+		{"unencoded slash", "opc.tcp://Reader:Ge/heim@plc:4840", login},
+		{"slash after digits", "opc.tcp://Reader:12/Geheim@plc:4840", login},
+		{"question mark after digits", "opc.tcp://Reader:12?Geheim@plc:4840", login},
+		{"hash after digits", "opc.tcp://Reader:12#Geheim@plc:4840", login},
+		{"broken escape", "opc.tcp://Reader:Geheim%zz@plc:4840", login},
+		{"IPv6", "opc.tcp://Reader:Geheim@[fe80::1]:4840", login},
+		{"other scheme", "http://Reader:Geheim@plc:4840", login},
+		{"no scheme", "Reader:Geheim@plc:4840", login},
+		{"separators encoded", "opc.tcp://Reader%3AGeheim%40plc:4840", "not a valid address"},
+		{"only the @ encoded", "opc.tcp://Reader:Geheim%40plc:4840", "not a valid address"},
+		{"encoded twice", "opc.tcp://Reader%253AGeheim%2540plc:4840", "not a valid address"},
+		{"no @ at all", "opc.tcp://Reader:Geheim", "not a valid address"},
+		{"no scheme, no @", "Reader:Geheim", "must start with opc.tcp://"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse(withEndpoint(tc.endpoint))
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if !strings.Contains(err.Error(), "source.endpoint") || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%v", err)
+			}
+			for _, part := range []string{"Reader", "Geheim", "heim", "plc"} {
+				if strings.Contains(err.Error(), part) {
+					t.Errorf("the error repeats %q: %v", part, err)
+				}
+			}
+		})
+	}
+}
+
+// The check applies to the value after ${NAME} is replaced.
+func TestEndpointLoginFromTheEnvironmentIsRefused(t *testing.T) {
+	t.Setenv("TS_TEST_ENDPOINT", "opc.tcp://Reader:Geheim@plc:4840")
+	path := filepath.Join(t.TempDir(), "c.yaml")
+	if err := os.WriteFile(path, withEndpoint("${TS_TEST_ENDPOINT}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := Load(path)
+	if err == nil || strings.Contains(err.Error(), "Geheim") || strings.Contains(err.Error(), "Reader") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestOrdinaryEndpointsAreAccepted(t *testing.T) {
+	for _, endpoint := range []string{
+		"opc.tcp://plc", "opc.tcp://plc:4840", "opc.tcp://192.0.2.10:4840/a/b", "opc.tcp://plc_7.example:4840/trailsource",
+		"opc.tcp://[2001:db8::1]:4840", "opc.tcp://[fe80::1%25eth0]:4840/x", "opc.tcp://müller:4840",
+		"opc.tcp://plc:4840/a%20b", "opc.tcp://plc:4840/line%4007", "opc.tcp://plc:4840/x?y=1",
+	} {
+		cfg, err := Parse(withEndpoint(endpoint))
+		if err != nil {
+			t.Errorf("%s: %v", endpoint, err)
+		} else if cfg.Source.Endpoint != endpoint {
+			t.Errorf("%s became %s", endpoint, cfg.Source.Endpoint)
+		}
+	}
+}
+
+// The settings for a login take every character, also those that would be
+// taken for the end of a login in an address.
+func TestLoginBelongsInItsOwnSettings(t *testing.T) {
+	cfg, err := Parse([]byte("site: a\nline: b\ndevice: c\nsource:\n  endpoint: opc.tcp://plc:4840\n  auth: username\n  username: 'reader@dom'\n  password: 'p@ss:w/r#d%40'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Source.Username != "reader@dom" || cfg.Source.Password != "p@ss:w/r#d%40" {
+		t.Fatalf("%q %q", cfg.Source.Username, cfg.Source.Password)
+	}
+}

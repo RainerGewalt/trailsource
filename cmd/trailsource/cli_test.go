@@ -125,3 +125,39 @@ func TestVerifyRefusesAnEmptyJournal(t *testing.T) {
 		t.Fatalf("exit %d, stdout:\n%s", code, stdout)
 	}
 }
+
+// Every command that takes a configuration refuses a login in
+// source.endpoint before it connects or writes anything, and prints no part
+// of it. One address is malformed: url.Parse quotes such an address in full.
+func TestLoginInTheEndpointStopsEveryCommand(t *testing.T) {
+	for name, endpoint := range map[string]string{
+		"plain":     "opc.tcp://Reader:Geheim@127.0.0.1:1/x",
+		"encoded":   "opc.tcp://Reader%40dom:%47eheim@127.0.0.1:1/x",
+		"malformed": "opc.tcp://Reader:Geheim%40127.0.0.1:1/x",
+	} {
+		for _, args := range [][]string{
+			{"run"}, {"config-version"}, {"browse"}, {"browse", "--json"}, {"browse", "--mapping-out", "m.yaml"},
+		} {
+			t.Run(name+" "+strings.Join(args, " "), func(t *testing.T) {
+				dir := t.TempDir()
+				cfg := "site: a\nline: b\ndevice: c\nsource:\n  endpoint: " + endpoint + "\nmqtt:\n  broker: tcp://127.0.0.1:1\njournal:\n  enabled: true\n"
+				if err := os.WriteFile(filepath.Join(dir, "c.yaml"), []byte(cfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				stdout, stderr, code := runCLI(t, dir, append(args, "--config", "c.yaml")...)
+				if code != 1 || stdout != "" || !strings.Contains(stderr, "source.endpoint") {
+					t.Errorf("exit %d\n%s%s", code, stdout, stderr)
+				}
+				for _, part := range []string{"Reader", "Geheim", "eheim", "127.0.0.1"} {
+					if strings.Contains(stdout+stderr, part) {
+						t.Errorf("the output holds %q:\n%s%s", part, stdout, stderr)
+					}
+				}
+				files, err := os.ReadDir(dir)
+				if err != nil || len(files) != 1 {
+					t.Errorf("files left behind: %v %v", files, err)
+				}
+			})
+		}
+	}
+}

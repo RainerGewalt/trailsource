@@ -139,6 +139,13 @@ check that it is identical.
 
 Recorded controls:
 
+- `TestEndpointWithALoginIsRefused`, `TestLoginInTheEndpointStopsEveryCommand`
+  and `TestOrdinaryEndpointsAreAccepted`: each of these makes at least one of
+  them fail: no check of `source.endpoint`; only what `url.Parse` takes for a
+  login refused; a user name without a password accepted; the value quoted in
+  the error about the scheme; the error of `url.Parse` passed on; a malformed
+  address accepted; an address encoded twice accepted; an IPv6 zone refused;
+  a `%40` in the path refused.
 - `scripts/check_demo_init.py`: an extra mount `./configs:/demo/configs`, a
   recursive `chmod -R`, an additional path `/etc` and the repository root as
   mount source each make it fail; the unchanged compose file passes.
