@@ -50,6 +50,13 @@ type Shape struct {
 	ArrayDimensions *[]uint32
 }
 
+// ConnectError says that no session was opened, as opposed to a browse that
+// failed on an open one.
+type ConnectError struct{ Err error }
+
+func (e *ConnectError) Error() string { return "connect: " + e.Err.Error() }
+func (e *ConnectError) Unwrap() error { return e.Err }
+
 // InspectOptions select optional parts of an inspection.
 type InspectOptions struct {
 	// Snapshot also reads ValueRank and ArrayDimensions and collects the
@@ -102,7 +109,7 @@ func Inspect(ctx context.Context, cfg *config.Config) (*Inspection, error) {
 func InspectWith(ctx context.Context, cfg *config.Config, opts InspectOptions) (*Inspection, error) {
 	client, info, err := dial(ctx, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("connect: %w", err)
+		return nil, &ConnectError{Err: err}
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

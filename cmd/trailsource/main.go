@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -63,8 +65,11 @@ Usage:
                                                       render a journal as a readable report
   trailsource endpoints [--json] [--timeout <d>] <opc.tcp://host:port/path>
                                                       list the server's endpoints and security modes
+  trailsource browse <opc.tcp://host:port/path> --snapshot-out <file> [--root <node id>]...
+                                                      browse once (read-only) and write a snapshot for diff;
+                                                      no configuration, no MQTT
   trailsource browse --config <file> [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force]
-                                                      browse once (read-only, no MQTT, no journal);
+                                                      the same with a configuration (security, login);
                                                       --force replaces existing output files
   trailsource diff [--json] [--fail-on <kinds>] [--allow-incomplete] <old.json> <new.json>
                                                       compare two TrailSource snapshot files of a live server
@@ -349,25 +354,67 @@ func browseCmd(args []string) int {
 	mappingOut := fs.String("mapping-out", "", "write a mapping skeleton for the browsed nodes to this file")
 	snapshotOut := fs.String("snapshot-out", "", "write a snapshot file for trailsource diff to this file (also reads ValueRank and ArrayDimensions)")
 	force := fs.Bool("force", false, "with --mapping-out or --snapshot-out: replace an existing file")
+	var roots multiFlag
+	fs.Var(&roots, "root", `without --config: browse below this node only, e.g. "nsu=urn:plc;s=Plant" (repeatable; default the Objects folder)`)
+	maxDepth := fs.Int("max-depth", 0, "without --config: levels below the root (default 16)")
+	maxNodes := fs.Int("max-nodes", 0, fmt.Sprintf("without --config: stop after this many variables (default %d)", config.BrowseMaxNodes))
+	timeout := fs.Duration("timeout", 0, "without --config: limit for the whole browse (default 2m)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), `usage: trailsource browse --config <file> [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force]
+		fmt.Fprintln(fs.Output(), `usage: trailsource browse <opc.tcp://host:port/path> [--root <node id>]... [--max-depth n] [--max-nodes n] [--timeout d] [options]
+       trailsource browse --config <file> [options]
+options: [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force]
 
-Browse the configured source once and print what the adapter would see.
+Browse a server once and print what the adapter would see.
 Read-only: the session only reads attributes and browses references; it
 never writes, calls methods or subscribes. No MQTT broker is contacted and
-no journal or state is written. Trust list and pin apply as for run.`)
+no journal or state is written.
+
+With a server address the session is anonymous and not encrypted. For Sign,
+SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 		fs.PrintDefaults()
 	}
-	if _, err := parseInterleaved(fs, args); err != nil {
-		return 2
-	}
-	if *path == "" {
-		fmt.Fprintln(os.Stderr, "browse: --config is required")
-		return 2
-	}
-	cfg, err := loadConfig(*path)
+	targets, err := parseInterleaved(fs, args)
 	if err != nil {
-		return 1
+		return 2
+	}
+	var cfg *config.Config
+	switch {
+	case *path != "" && len(targets) > 0:
+		fmt.Fprintln(os.Stderr, "browse: give a server address or --config, not both")
+		return 2
+	case *path == "" && len(targets) != 1:
+		fmt.Fprintln(os.Stderr, "browse: one server address (opc.tcp://host:port/path) or --config <file> is required")
+		return 2
+	case *path != "":
+		var misplaced []string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "root", "max-depth", "max-nodes", "timeout":
+				misplaced = append(misplaced, "--"+f.Name)
+			}
+		})
+		if len(misplaced) > 0 {
+			fmt.Fprintf(os.Stderr, "browse: %s only without --config; set it in the source section of the file\n", strings.Join(misplaced, ", "))
+			return 2
+		}
+		if cfg, err = loadConfig(*path); err != nil {
+			return 1
+		}
+	default:
+		if *maxDepth < 0 || *maxNodes < 0 || *timeout < 0 {
+			fmt.Fprintln(os.Stderr, "browse: --max-depth, --max-nodes and --timeout must not be negative")
+			return 2
+		}
+		cfg, err = config.ForBrowse(config.BrowseTarget{Endpoint: targets[0], Roots: roots, MaxDepth: *maxDepth, MaxNodes: *maxNodes, Timeout: *timeout})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "browse: %v\n", err)
+			return 2
+		}
+		fmt.Fprintln(os.Stderr, "browse: anonymous session without encryption; for Sign, SignAndEncrypt or a login use --config (docs/CONNECT_YOUR_SERVER.md)")
+	}
+	raiseNodes, raiseDepth := "source.max_nodes", "source.max_depth"
+	if *path == "" {
+		raiseNodes, raiseDepth = "--max-nodes", "--max-depth"
 	}
 	// A mapping file may hold hand-written roles, units and scaling: it is
 	// replaced only on request, and that is checked before the browse.
@@ -389,6 +436,10 @@ no journal or state is written. Trust list and pin apply as for run.`)
 	ins, err := opcua.InspectWith(ctx, cfg, opcua.InspectOptions{Snapshot: *snapshotOut != ""})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "browse: %v\n", err)
+		var noSession *opcua.ConnectError
+		if *path == "" && errors.As(err, &noSession) {
+			fmt.Fprintf(os.Stderr, "browse: `trailsource endpoints %s` lists the security modes and logins the server accepts\n", cfg.Source.Endpoint)
+		}
 		return 1
 	}
 	if *snapshotOut != "" {
@@ -403,10 +454,16 @@ no journal or state is written. Trust list and pin apply as for run.`)
 		}
 		fmt.Fprintf(os.Stderr, "browse: wrote snapshot with %d variables to %s\n", len(snap.Items), *snapshotOut)
 		if ins.Truncated {
-			fmt.Fprintf(os.Stderr, "browse: the snapshot is truncated at max_nodes=%d; diff refuses it without --allow-incomplete\n", cfg.Source.MaxNodes)
+			fmt.Fprintf(os.Stderr, "browse: the snapshot is truncated at max_nodes=%d; diff refuses it without --allow-incomplete (raise %s or browse a smaller part)\n", cfg.Source.MaxNodes, raiseNodes)
+		}
+		for _, root := range indexRoots(ins.BrowseRoots, ins.Namespaces) {
+			fmt.Fprintf(os.Stderr, "browse: the root %s uses a namespace index, which the server may renumber; %s stays the same\n", root[0], root[1])
+		}
+		if ins.DepthLimited {
+			fmt.Fprintf(os.Stderr, "browse: the browse reached max_depth=%d; nodes below that depth are not in the snapshot (raise %s to include them)\n", cfg.Source.MaxDepth, raiseDepth)
 		}
 		if len(ins.Skipped) > 0 {
-			fmt.Fprintf(os.Stderr, "browse: %d node(s) could not be read or browsed with this session and are listed as skipped\n", len(ins.Skipped))
+			fmt.Fprintf(os.Stderr, "browse: %d node(s) could not be read or browsed by this browse and are listed as skipped\n", len(ins.Skipped))
 		}
 	}
 	if *mappingOut != "" {
@@ -527,6 +584,22 @@ type multiFlag []string
 
 func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+// indexRoots returns every browse root written with a namespace index above 0,
+// with the same root in URI form. After a renumbering the index form names
+// another node, or none.
+func indexRoots(roots, namespaces []string) [][2]string {
+	var out [][2]string
+	for _, r := range roots {
+		index, rest, found := strings.Cut(strings.TrimPrefix(r, "ns="), ";")
+		n, err := strconv.Atoi(index)
+		if !strings.HasPrefix(r, "ns=") || !found || err != nil || n <= 0 || n >= len(namespaces) {
+			continue
+		}
+		out = append(out, [2]string{r, "nsu=" + namespaces[n] + ";" + rest})
+	}
+	return out
+}
 
 // samePath reports whether two output paths name the same file: after
 // cleaning, or because they already exist as the same file.

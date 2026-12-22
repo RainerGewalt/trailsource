@@ -48,7 +48,7 @@ func TestUnknownCommandIsNamed(t *testing.T) {
 
 func TestHelpNamesTheEndpointsFlags(t *testing.T) {
 	_, stderr, _ := runCLI(t, t.TempDir(), "help")
-	for _, want := range []string{"endpoints [--json] [--timeout <d>]", "browse --config <file> [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force]", "diff [--json] [--fail-on <kinds>]", "compare two TrailSource snapshot files of a live server"} {
+	for _, want := range []string{"endpoints [--json] [--timeout <d>]", "browse <opc.tcp://host:port/path> --snapshot-out <file>", "browse --config <file> [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force]", "diff [--json] [--fail-on <kinds>]", "compare two TrailSource snapshot files of a live server"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("help lacks %q:\n%s", want, stderr)
 		}
@@ -174,5 +174,44 @@ func TestBrowseHelpSaysReadOnly(t *testing.T) {
 	_, stderr, code := runCLI(t, t.TempDir(), "browse", "--help")
 	if code != 2 || !strings.Contains(stderr, "never writes, calls methods or subscribes") || !strings.Contains(stderr, "--snapshot-out") {
 		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+}
+
+// browse takes a server address instead of a configuration, but no secrets,
+// and does not mix the two.
+func TestBrowseWithoutAConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "c.yaml")
+	if err := os.WriteFile(cfg, []byte(cliConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const addr = "opc.tcp://127.0.0.1:1/unreachable"
+	for _, tc := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"browse"}, 2, "or --config <file> is required"},
+		{[]string{"browse", addr, addr}, 2, "or --config <file> is required"},
+		{[]string{"browse", addr, "--config", cfg}, 2, "not both"},
+		{[]string{"browse", "--config", cfg, "--max-depth", "3"}, 2, "--max-depth only without --config"},
+		{[]string{"browse", addr, "--max-nodes", "-1"}, 2, "must not be negative"},
+		{[]string{"browse", "opc.tcp://user:geheim@127.0.0.1:1"}, 2, "holds a user name or password"},
+		{[]string{"browse", addr, "--snapshot-out", "s.json"}, 1, "trailsource endpoints " + addr},
+	} {
+		_, stderr, code := runCLI(t, dir, tc.args...)
+		if code != tc.code || !strings.Contains(stderr, tc.want) || strings.Contains(stderr, "geheim") {
+			t.Errorf("%v: exit %d, want %d and %q; stderr:\n%s", tc.args, code, tc.code, tc.want, stderr)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "s.json")); err == nil {
+		t.Error("a failed browse left a snapshot file")
+	}
+}
+
+func TestIndexRootsNamesTheURIForm(t *testing.T) {
+	got := indexRoots([]string{"ns=2;s=Plant", "nsu=urn:x;s=Plant", "ns=0;i=85", "i=85", "ns=9;s=Far"}, []string{"http://opcfoundation.org/UA/", "urn:server", "urn:x"})
+	if len(got) != 1 || got[0] != [2]string{"ns=2;s=Plant", "nsu=urn:x;s=Plant"} {
+		t.Fatalf("%v", got)
 	}
 }
