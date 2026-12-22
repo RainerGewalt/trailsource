@@ -46,7 +46,7 @@ func runDiff(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print the comparison as JSON")
 	failOn := fs.String("fail-on", defaultFailOn, "kinds of change that make diff exit 1: any of "+strings.Join(failKinds, ","))
-	allowIncomplete := fs.Bool("allow-incomplete", false, "compare truncated snapshots and snapshots whose skipped lists differ")
+	allowIncomplete := fs.Bool("allow-incomplete", false, "compare truncated snapshots, snapshots of different depth and snapshots whose skipped lists differ")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, `usage: trailsource diff [--json] [--fail-on kinds] [--allow-incomplete] <old.json> <new.json>
 
@@ -102,6 +102,9 @@ Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 	res := snapshotfile.Compare(oldF, newF)
 	if res.ShapeOneSided > 0 && !oldF.FromState && !newF.FromState {
 		out.Notes = append(out.Notes, fmt.Sprintf("the array form of %d node(s) was read in only one file; shape changes of those nodes are not compared", res.ShapeOneSided))
+	}
+	if res.DiagnosticsDiffer {
+		out.Notes = append(out.Notes, "the server's own diagnostics (Server.ServerDiagnostics: connected sessions, subscriptions) differ; they change with every client and are not compared")
 	}
 	d := res.Diff
 	if d.Added == nil {
@@ -166,8 +169,12 @@ func parseFailOn(s string) ([]string, error) {
 
 func notes(oldF, newF *snapshotfile.File, allowIncomplete bool) []string {
 	var out []string
-	if len(oldF.Skipped) > 0 && len(newF.Skipped) > 0 && strings.Join(sorted(oldF.Skipped), "\n") == strings.Join(sorted(newF.Skipped), "\n") {
-		out = append(out, fmt.Sprintf("both sessions skipped the same %d node(s) they were not allowed to see; changes there are not covered", len(oldF.Skipped)))
+	oldSkipped, newSkipped := sorted(snapshotfile.InterfaceSkipped(oldF)), sorted(snapshotfile.InterfaceSkipped(newF))
+	if len(oldSkipped) > 0 && strings.Join(oldSkipped, "\n") == strings.Join(newSkipped, "\n") {
+		out = append(out, fmt.Sprintf("both browses skipped the same %d node(s) they could not see; changes there are not covered", len(oldSkipped)))
+	}
+	if a, b := oldF.Session, newF.Session; a != nil && b != nil && *a != *b {
+		out = append(out, fmt.Sprintf("the sessions differ (old %s %s/%s, new %s %s/%s): a server may show a session only the nodes and rights meant for it, so a node can look added or removed without a change", a.Auth, a.SecurityPolicy, a.SecurityMode, b.Auth, b.SecurityPolicy, b.SecurityMode))
 	}
 	if allowIncomplete {
 		for _, p := range snapshotfile.Comparable(oldF, newF, false) {
@@ -176,7 +183,10 @@ func notes(oldF, newF *snapshotfile.File, allowIncomplete bool) []string {
 	}
 	for name, f := range map[string]*snapshotfile.File{"old": oldF, "new": newF} {
 		if f.FromState {
-			out = append(out, name+" is a state file of run: it has no array form (shape changes are not compared), lists no skipped nodes and does not record whether its browse was truncated")
+			out = append(out, name+" is a state file of run: it has no array form (shape changes are not compared), lists no skipped nodes and records neither its max_depth nor whether its browse was truncated; a node only one of the browses reached looks added or removed")
+		}
+		if f.DepthLimited != nil && *f.DepthLimited {
+			out = append(out, fmt.Sprintf("%s reached max_depth %d: nodes below that depth are not in it, and a node that moved there looks removed", name, f.BrowseLimits.MaxDepth))
 		}
 	}
 	sort.Strings(out)

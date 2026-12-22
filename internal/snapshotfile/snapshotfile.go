@@ -36,11 +36,14 @@ type File struct {
 	Fingerprint        string   `json:"fingerprint"`
 	// Truncated is set when the browse stopped at max_nodes: the file then
 	// does not hold the whole address space below the roots.
-	Truncated    bool     `json:"truncated"`
+	Truncated bool `json:"truncated"`
+	// DepthLimited is set when the browse reached max_depth: it did not look
+	// below the nodes at that depth. Always written; missing means unknown.
+	DepthLimited *bool    `json:"depth_limited,omitempty"`
 	BrowseLimits Limits   `json:"browse_limits"`
 	Session      *Session `json:"session,omitempty"`
-	// Skipped lists, sorted, the browse paths the session was not allowed to
-	// read or browse. Never null in a written file.
+	// Skipped lists, sorted, the browse paths that could not be read or
+	// browsed. Never null in a written file.
 	Skipped []string `json:"skipped"`
 	Items   []Item   `json:"items"`
 
@@ -73,9 +76,11 @@ type Item struct {
 }
 
 // InventoryItems returns the plain inventory items.
-func (f *File) InventoryItems() []inventory.Item {
-	out := make([]inventory.Item, len(f.Items))
-	for i, it := range f.Items {
+func (f *File) InventoryItems() []inventory.Item { return plain(f.Items) }
+
+func plain(items []Item) []inventory.Item {
+	out := make([]inventory.Item, len(items))
+	for i, it := range items {
 		out[i] = it.Item
 	}
 	return out
@@ -204,6 +209,7 @@ const (
 	ProblemDuplicate          = "duplicate_node"
 	ProblemBrowseRoots        = "browse_roots"
 	ProblemTruncated          = "truncated"
+	ProblemBrowseDepth        = "browse_depth"
 	ProblemSkipped            = "skipped_differs"
 )
 
@@ -234,16 +240,20 @@ func check(name string, f *File) []Problem {
 }
 
 // Comparable returns why old and new cannot be compared; none means they can.
-// With allowIncomplete, truncated files and different skipped lists are
-// accepted; every other problem stays.
+// With allowIncomplete, truncated files, different browse depths and different
+// skipped lists are accepted; every other problem stays.
 func Comparable(oldF, newF *File, allowIncomplete bool) []Problem {
 	all := append(check("old", oldF), check("new", newF)...)
 	if oldF.SnapshotVersion == Version && newF.SnapshotVersion == Version {
 		if !sameSet(oldF.BrowseRoots, newF.BrowseRoots) {
 			all = append(all, Problem{Code: ProblemBrowseRoots, Detail: fmt.Sprintf("browse roots differ: old %v, new %v", oldF.BrowseRoots, newF.BrowseRoots)})
 		}
-		if !sameSet(oldF.Skipped, newF.Skipped) {
-			all = append(all, Problem{Code: ProblemSkipped, Incomplete: true, Detail: fmt.Sprintf("the sessions could not see the same nodes: skipped old %v, new %v", nonNil(oldF.Skipped), nonNil(newF.Skipped))})
+		if depthsDiffer(oldF, newF) {
+			all = append(all, Problem{Code: ProblemBrowseDepth, Incomplete: true, Detail: fmt.Sprintf("the browses stopped at different depths (max_depth old %d, new %d): a node below the smaller one would look added or removed; take both snapshots with the same max_depth", oldF.BrowseLimits.MaxDepth, newF.BrowseLimits.MaxDepth)})
+		}
+		oldSkipped, newSkipped := InterfaceSkipped(oldF), InterfaceSkipped(newF)
+		if !sameSet(oldSkipped, newSkipped) {
+			all = append(all, Problem{Code: ProblemSkipped, Incomplete: true, Detail: fmt.Sprintf("the browses could not see the same nodes: skipped old %v, new %v", nonNil(oldSkipped), nonNil(newSkipped))})
 		}
 	}
 	var out []Problem
@@ -254,6 +264,64 @@ func Comparable(oldF, newF *File, allowIncomplete bool) []Problem {
 		out = append(out, p)
 	}
 	return out
+}
+
+// depthsDiffer reports whether two snapshots were taken with a different
+// max_depth and at least one of them reached it (or does not say). Two
+// browses that both ended above their limit saw everything, whatever the
+// limits were. State files of run do not record their limits; diff says so
+// in a note.
+func depthsDiffer(oldF, newF *File) bool {
+	if oldF.FromState || newF.FromState || oldF.BrowseLimits.MaxDepth == newF.BrowseLimits.MaxDepth {
+		return false
+	}
+	return mayBeDepthLimited(oldF) || mayBeDepthLimited(newF)
+}
+
+func mayBeDepthLimited(f *File) bool { return f.DepthLimited == nil || *f.DepthLimited }
+
+// The diagnostics object of the server (OPC 10000-5) holds one object per
+// connected client and entries per subscription, with NodeIds and names the
+// server makes up for each session. The browse that takes a snapshot is such a
+// client itself, so these nodes differ between any two snapshots of an
+// unchanged server. They describe who is connected, not the interface.
+const (
+	uaSegment             = "/{http://opcfoundation.org/UA/}"
+	diagnosticsBelow      = uaSegment + "Server" + uaSegment + "ServerDiagnostics/" // from a root above the Server object
+	diagnosticsServerRoot = "i=2253" + uaSegment + "ServerDiagnostics/"             // with the Server object as root
+)
+
+func isServerDiagnostics(it Item) bool {
+	return strings.Contains(it.NormalizedPath, diagnosticsBelow) || strings.HasPrefix(it.NormalizedPath, diagnosticsServerRoot)
+}
+
+// InterfaceSkipped returns the skipped paths of f without those below the
+// server's diagnostics object (see isServerDiagnostics): a server commonly
+// denies parts of it to an ordinary session, under a name it makes up for
+// that session.
+func InterfaceSkipped(f *File) []string {
+	var out []string
+	for _, p := range f.Skipped {
+		if strings.HasPrefix(p, "Objects.Server.ServerDiagnostics.") || strings.HasPrefix(p, "Root.Objects.Server.ServerDiagnostics.") ||
+			strings.HasPrefix(p, "Server.ServerDiagnostics.") {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// split separates the items that describe the interface from the server's
+// diagnostics.
+func split(items []Item) (iface, diagnostics []Item) {
+	for _, it := range items {
+		if isServerDiagnostics(it) {
+			diagnostics = append(diagnostics, it)
+		} else {
+			iface = append(iface, it)
+		}
+	}
+	return iface, diagnostics
 }
 
 func nonNil(s []string) []string {
@@ -308,19 +376,25 @@ type Result struct {
 	// ShapeOneSided counts nodes in both files whose array form was read in
 	// only one of them; for those, a shape change cannot be seen.
 	ShapeOneSided int `json:"-"`
+	// DiagnosticsDiffer is set when the server's own diagnostics (sessions,
+	// subscriptions) differ. They are not part of Diff.
+	DiagnosticsDiffer bool `json:"-"`
 }
 
 // Compare compares two comparable files. Nodes are matched by NodeId in URI
 // form (inventory.Compute); on top of Compute it reports a changed
-// description and, when both files have read it, a changed array form.
+// description and, when both files have read it, a changed array form. The
+// server's diagnostics object is left out (see isServerDiagnostics).
 func Compare(oldF, newF *File) Result {
-	d := inventory.Compute(oldF.InventoryItems(), newF.InventoryItems())
-	oldByKey := make(map[string]Item, len(oldF.Items))
-	for _, it := range oldF.Items {
+	oldItems, oldDiagnostics := split(oldF.Items)
+	newItems, newDiagnostics := split(newF.Items)
+	d := inventory.Compute(plain(oldItems), plain(newItems))
+	oldByKey := make(map[string]Item, len(oldItems))
+	for _, it := range oldItems {
 		oldByKey[it.Key()] = it
 	}
 	oneSided := 0
-	for _, it := range newF.Items {
+	for _, it := range newItems {
 		prev, both := oldByKey[it.Key()]
 		if !both {
 			continue
@@ -344,8 +418,9 @@ func Compare(oldF, newF *File) Result {
 		}
 		return d.Changed[i].NodeID < d.Changed[j].NodeID
 	})
-	oldNS, newNS := uris(oldF.Items), uris(newF.Items)
-	r := Result{Diff: d, Namespaces: Namespaces{Added: []string{}, Removed: []string{}}, ShapeOneSided: oneSided}
+	oldNS, newNS := uris(oldItems), uris(newItems)
+	r := Result{Diff: d, Namespaces: Namespaces{Added: []string{}, Removed: []string{}}, ShapeOneSided: oneSided,
+		DiagnosticsDiffer: !inventory.Compute(plain(oldDiagnostics), plain(newDiagnostics)).Empty()}
 	for u := range newNS {
 		if !oldNS[u] {
 			r.Namespaces.Added = append(r.Namespaces.Added, u)

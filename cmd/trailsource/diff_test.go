@@ -22,6 +22,8 @@ const plantURI = "urn:trailsource:sim:opcua"
 
 func i32(v int32) *int32 { return &v }
 
+func flagged(v bool) *bool { return &v }
+
 func ud(v ...uint32) *[]uint32 {
 	if v == nil {
 		v = []uint32{}
@@ -41,11 +43,23 @@ func fixtureItem(ns uint16, uri, name, dataType string, rank int32, dims *[]uint
 	return snapshotfile.Item{Item: it, ValueRank: i32(rank), ArrayDimensions: dims}
 }
 
+// sessionItem is a variable the server adds for one connected client, with a
+// NodeId and a name made up for that session.
+func sessionItem(session string) snapshotfile.Item {
+	const seg = "/{http://opcfoundation.org/UA/}"
+	it := fixtureItem(2, plantURI, session, "DateTime", -1, ud())
+	it.NodeID = "ns=2;s=diag." + session
+	it.BrowseName = "ClientConnectionTime"
+	it.BrowsePath = "Objects.Server.ServerDiagnostics.SessionsDiagnosticsSummary." + session + ".ClientConnectionTime"
+	it.NormalizedPath = "i=85" + seg + "Server" + seg + "ServerDiagnostics" + seg + "SessionsDiagnosticsSummary/{" + plantURI + "}" + session + seg + "ClientConnectionTime"
+	return it
+}
+
 func fixtureFile(items ...snapshotfile.Item) *snapshotfile.File {
 	f := &snapshotfile.File{
 		SnapshotVersion: snapshotfile.Version, SourceID: "extruder-01", Endpoint: "opc.tcp://opcua-sim:4840/trailsource/sim",
 		BrowseRoots: []string{"nsu=" + plantURI + ";s=Plant"}, FingerprintVersion: inventory.FingerprintVersion,
-		TakenAt: "2026-12-19T12:00:00.000Z", BrowseLimits: snapshotfile.Limits{MaxDepth: 8, MaxNodes: 5000},
+		TakenAt: "2026-12-19T12:00:00.000Z", DepthLimited: flagged(false), BrowseLimits: snapshotfile.Limits{MaxDepth: 8, MaxNodes: 5000},
 		Session: &snapshotfile.Session{Auth: "anonymous", SecurityPolicy: "None", SecurityMode: "None"}, Skipped: []string{},
 		Items: items,
 	}
@@ -136,6 +150,34 @@ func fixtures() map[string]any {
 	fv := fixtureFile(baseItems(2, plantURI)...)
 	fv.FingerprintVersion = 1
 	out["fingerprint-v1.json"] = fv
+
+	// The same server browsed with max_depth 3: the variables below it are
+	// missing, which is no change of the server.
+	shallow := fixtureFile(baseItems(2, plantURI)[:2]...)
+	shallow.BrowseLimits.MaxDepth, shallow.DepthLimited = 3, flagged(true)
+	out["depth-3.json"] = shallow
+	shallow2 := fixtureFile(baseItems(2, plantURI)[1:2]...)
+	shallow2.BrowseLimits.MaxDepth, shallow2.DepthLimited = 3, flagged(true)
+	out["depth-3-removed.json"] = shallow2
+	// Another max_depth that the browse did not reach: complete all the same.
+	deep := fixtureFile(baseItems(2, plantURI)...)
+	deep.BrowseLimits.MaxDepth = 16
+	out["depth-16.json"] = deep
+	// A file that does not say whether it reached its max_depth.
+	unknown := fixtureFile(baseItems(2, plantURI)...)
+	unknown.BrowseLimits.MaxDepth, unknown.DepthLimited = 16, nil
+	out["depth-16-unknown.json"] = unknown
+
+	login := fixtureFile(baseItems(2, plantURI)...)
+	login.Session.Auth = "username"
+	out["login.json"] = login
+
+	// The server's diagnostics object holds one object per client session.
+	for i, session := range []string{"Session_1001", "Session_2002"} {
+		s := fixtureFile(append(baseItems(2, plantURI), sessionItem(session))...)
+		s.Skipped = []string{"Objects.Server.ServerDiagnostics.SessionsDiagnosticsSummary." + session + ".SessionSecurityDiagnostics"}
+		out[[]string{"client-session-a.json", "client-session-b.json"}[i]] = s
+	}
 
 	out["snapshot-v2.json"] = map[string]any{"snapshot_version": 2, "items": []any{}}
 
@@ -242,6 +284,27 @@ func TestDiffFixtures(t *testing.T) {
 			}
 		}},
 		{name: "state file, value rank side", args: []string{"state-v0.1.4.json", "valuerank.json"}, code: 0},
+		// browse depths: another limit that neither browse reached is no
+		// problem; the same limit reached by both is comparable, with a note
+		{name: "unreached depths", args: []string{"base.json", "depth-16.json"}, code: 0},
+		{name: "same reached depth", args: []string{"depth-3.json", "depth-3-removed.json"}, code: 1, reason: "source.node_removed", check: func(t *testing.T, out diffOutput) {
+			if !strings.Contains(strings.Join(out.Notes, " "), "new reached max_depth 3") {
+				t.Errorf("want a note on the depth: %v", out.Notes)
+			}
+		}},
+		// another login may see other nodes: compared, with a note
+		{name: "other login", args: []string{"base.json", "login.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+			if !strings.Contains(strings.Join(out.Notes, " "), "the sessions differ (old anonymous None/None, new username None/None)") {
+				t.Errorf("want a note on the sessions: %v", out.Notes)
+			}
+		}},
+		// the list of connected clients is not the interface
+		{name: "client sessions", args: []string{"client-session-a.json", "client-session-b.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+			if !out.Diff.Empty() || !strings.Contains(strings.Join(out.Notes, " "), "Server.ServerDiagnostics") {
+				t.Errorf("want no change and a note: %+v %v", out.Diff, out.Notes)
+			}
+		}},
+		{name: "same client session", args: []string{"client-session-a.json", "client-session-a.json"}, code: 0},
 		// same skipped lists: comparable, named as a note
 		{name: "same skipped", args: []string{"skipped.json", "skipped-added.json"}, code: 1, reason: "source.node_added", check: func(t *testing.T, out diffOutput) {
 			if !strings.Contains(strings.Join(out.Notes, " "), "skipped the same 1 node") {
@@ -317,7 +380,8 @@ func TestDiffNamesChangedNamespaces(t *testing.T) {
 }
 
 // (7) Every condition that makes two files incomparable is exit 2 with its
-// cause; --allow-incomplete lifts exactly truncated and different skipped lists.
+// cause; --allow-incomplete lifts exactly truncated files, different browse
+// depths and different skipped lists.
 func TestDiffRefusesIncomparableFiles(t *testing.T) {
 	cases := []struct {
 		old, new, code string
@@ -328,11 +392,14 @@ func TestDiffRefusesIncomparableFiles(t *testing.T) {
 		{"base.json", "other-roots.json", snapshotfile.ProblemBrowseRoots, false},
 		{"base.json", "truncated.json", snapshotfile.ProblemTruncated, true},
 		{"base.json", "skipped.json", snapshotfile.ProblemSkipped, true},
+		{"base.json", "depth-3.json", snapshotfile.ProblemBrowseDepth, true},
+		{"depth-3.json", "base.json", snapshotfile.ProblemBrowseDepth, true},
+		{"base.json", "depth-16-unknown.json", snapshotfile.ProblemBrowseDepth, true},
 		{"base.json", "tampered.json", snapshotfile.ProblemFingerprint, false},
 		{"base.json", "duplicate.json", snapshotfile.ProblemDuplicate, false},
 	}
 	for _, c := range cases {
-		t.Run(c.code, func(t *testing.T) {
+		t.Run(c.code+" "+c.old+" "+c.new, func(t *testing.T) {
 			out, code := diffJSON(t, c.old, c.new)
 			if code != 2 || out.Comparable || len(out.Problems) == 0 || out.Problems[0].Code != c.code {
 				t.Fatalf("exit %d, problems %+v; want 2 with %s", code, out.Problems, c.code)

@@ -9,6 +9,7 @@
   "taken_at": "2026-12-19T12:00:00.000Z",
   "fingerprint": "sha256:f74ac18b1eb59f2f8b26b86d6f91c93e1d7019abaf7598cd13646a00f3336f6c",
   "truncated": false,
+  "depth_limited": false,
   "browse_limits": {
     "max_depth": 8,
     "max_nodes": 5000

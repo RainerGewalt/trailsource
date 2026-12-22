@@ -39,13 +39,18 @@ type BrowseResult struct {
 	// Truncated is true when max_nodes stopped the walk. The inventory is
 	// then a deterministic prefix of the address space, not all of it.
 	Truncated bool
+	// DepthLimited is true when the walk entered a node at max_depth: it did
+	// not look below that node, so deeper nodes may be missing.
+	DepthLimited bool
 	// Visited counts every node entered, objects and variables.
 	Visited int
 	// Requests counts Browse, BrowseNext and Read service calls.
 	Requests int
-	// Skipped lists the browse paths (sorted, without duplicates) of nodes the
-	// session was not allowed to read or browse. A node that vanished during
-	// the browse is not listed: it is simply no longer part of the address space.
+	// Skipped lists the browse paths (sorted, without duplicates) of nodes this
+	// browse could not read or browse, because the session was not allowed to or
+	// because the server answered with another error for that node. A node that
+	// vanished during the browse is not listed: it is simply no longer part of
+	// the address space.
 	Skipped []string
 }
 
@@ -87,7 +92,7 @@ type nodeRef struct {
 // varAttrs are the attributes read for a Variable node.
 type varAttrs struct {
 	Unreadable      bool // the read failed for this node; it is skipped
-	Denied          bool // the session was not allowed to read it (or some of its attributes, snapshot path)
+	Denied          bool // it exists but could not be read (or some of its attributes, snapshot path)
 	Description     string
 	AccessLevel     *uint8
 	UserAccessLevel *uint8
@@ -169,7 +174,7 @@ func browseTree(ctx context.Context, as addressSpace, roots []*ua.NodeID, maxDep
 	if c, isCounter := as.(interface{ requestCount() int }); isCounter {
 		requests = c.requestCount()
 	}
-	return BrowseResult{Nodes: out, Truncated: w.truncated, Visited: len(w.visited), Requests: requests, Skipped: w.skippedPaths()}, nil
+	return BrowseResult{Nodes: out, Truncated: w.truncated, DepthLimited: w.depthLimited, Visited: len(w.visited), Requests: requests, Skipped: w.skippedPaths()}, nil
 }
 
 // skippedPaths returns the sorted, de-duplicated paths of nodes the session
@@ -208,9 +213,12 @@ type walker struct {
 	namespaces []string
 	out        []VariableNode
 	truncated  bool
-	rootNorm   string            // NodeId of the current browse root in URI form
-	pathOf     map[string]string // browse path of every entered node, by node id
-	skipped    map[string]string // path of every variable the session may not read, by node id
+	// depthLimited is set when a node was entered at maxDepth, whose children
+	// are never asked for.
+	depthLimited bool
+	rootNorm     string            // NodeId of the current browse root in URI form
+	pathOf       map[string]string // browse path of every entered node, by node id
+	skipped      map[string]string // path of every variable that could not be read, by node id
 }
 
 func (w *walker) uri(ns uint16) string {
@@ -264,6 +272,9 @@ func (w *walker) canonicalOrder(kids []nodeRef) []nodeRef {
 func (w *walker) enter(ctx context.Context, ref nodeRef, parentPath, parentNorm string, level int, attrs varAttrs, kids []nodeRef) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if level >= w.maxDepth {
+		w.depthLimited = true
 	}
 	path := joinPath(parentPath, ref.Name)
 	norm := w.rootNorm
@@ -421,11 +432,15 @@ func (s *sessionSpace) deniedBrowse() []string {
 // incomplete records a node whose references could not be browsed, unless it
 // simply no longer exists: its subtree is missing from this browse.
 func (s *sessionSpace) incomplete(id *ua.NodeID, err error) {
-	var code ua.StatusCode
-	if errors.As(err, &code) && NodeGone(code) {
-		return
+	if !gone(err) {
+		s.deny(id)
 	}
-	s.deny(id)
+}
+
+// gone reports whether an error says that the node does not exist (any more).
+func gone(err error) bool {
+	var code ua.StatusCode
+	return errors.As(err, &code) && NodeGone(code)
 }
 
 func (s *sessionSpace) deny(id *ua.NodeID) {
@@ -606,7 +621,10 @@ func (s *sessionSpace) VariableAttributes(ctx context.Context, ids []*ua.NodeID)
 					}
 					log.Printf("browse: attributes failed node=%s err=%v", ids[i], err)
 					out[i].Unreadable = true
-					out[i].Denied = accessDenied(err)
+					// Whatever the reason, the variable is missing from this
+					// browse although it exists: name it, so that diff does
+					// not take a failed read for a removed node.
+					out[i].Denied = !gone(err)
 				}
 			}
 		}
@@ -669,8 +687,14 @@ func (s *sessionSpace) readChunk(ctx context.Context, ids []*ua.NodeID, out []va
 		if s.shape {
 			a.ValueRank, a.ArrayDimensions = shapeOf(r[4], r[5])
 			// Snapshot path only: a node whose attributes the session may not
-			// read is still recorded (as run records it), but it is listed as
-			// skipped, so diff does not compare what one session could not see.
+			// read, or whose data type the server failed to return, is still
+			// recorded (as run records it), but it is listed as skipped, so
+			// diff does not compare what one browse could not see. A server
+			// without the attribute always answers BadAttributeIdInvalid;
+			// that is no failed read.
+			if dt := r[3]; dt != nil && dt.Status != ua.StatusOK && dt.Status != ua.StatusBadAttributeIDInvalid && !a.Unreadable {
+				a.Denied = true
+			}
 			for _, dv := range r[:len(attrIDs)] {
 				if dv != nil && accessDenied(dv.Status) && !a.Unreadable {
 					a.Denied = true

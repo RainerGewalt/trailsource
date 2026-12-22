@@ -29,9 +29,9 @@ type Inspection struct {
 	Took        string           `json:"took"`
 	Items       []inventory.Item `json:"items"`
 
-	// Skipped lists the browse paths the session was not allowed to read or
-	// browse. Filled only by InspectWith with Snapshot set; not part of the
-	// browse --json output, which stays as in 0.1.5.
+	// Skipped lists the browse paths this browse could not read or browse.
+	// Filled only by InspectWith with Snapshot set; not part of the browse
+	// --json output, which stays as in 0.1.5.
 	Skipped []string `json:"-"`
 	// Shape holds ValueRank and ArrayDimensions by NodeId (as in Items), read
 	// only by InspectWith with Snapshot set.
@@ -39,6 +39,9 @@ type Inspection struct {
 	// MaxDepth and MaxNodes are the browse limits the inspection used.
 	MaxDepth int `json:"-"`
 	MaxNodes int `json:"-"`
+	// DepthLimited is set when the browse reached MaxDepth; deeper nodes may
+	// be missing. Like Skipped, it is not part of the browse --json output.
+	DepthLimited bool `json:"-"`
 }
 
 // Shape is the array form of a variable: nil fields were not read.
@@ -60,10 +63,11 @@ type InspectOptions struct {
 // about the machine that ran the browse.
 func (in *Inspection) SnapshotFile(sourceID string, takenAt time.Time) *snapshotfile.File {
 	s := in.SessionSummary()
+	depthLimited := in.DepthLimited
 	f := &snapshotfile.File{
 		SnapshotVersion: snapshotfile.Version, SourceID: sourceID, Endpoint: in.Endpoint, BrowseRoots: in.BrowseRoots,
 		FingerprintVersion: inventory.FingerprintVersion, TakenAt: evidence.FormatTime(takenAt), Fingerprint: in.Fingerprint,
-		Truncated: in.Truncated, BrowseLimits: snapshotfile.Limits{MaxDepth: in.MaxDepth, MaxNodes: in.MaxNodes},
+		Truncated: in.Truncated, DepthLimited: &depthLimited, BrowseLimits: snapshotfile.Limits{MaxDepth: in.MaxDepth, MaxNodes: in.MaxNodes},
 		Session: &snapshotfile.Session{Auth: s.Auth, SecurityPolicy: s.SecurityPolicy, SecurityMode: s.SecurityMode},
 		Skipped: append([]string{}, in.Skipped...), Items: make([]snapshotfile.Item, 0, len(in.Items)),
 	}
@@ -129,7 +133,7 @@ func inspection(cfg *config.Config, info sessionInfo, namespaces []string, res B
 	items := inventoryItems(cfg.Source.ID, res.Nodes)
 	in := &Inspection{Endpoint: cfg.Source.Endpoint, Session: info, Namespaces: namespaces, BrowseRoots: cfg.Source.BrowseRoots,
 		Fingerprint: inventory.Fingerprint(items), Truncated: res.Truncated, Visited: res.Visited, Requests: res.Requests,
-		Took: took.Round(time.Millisecond).String(), Items: items, MaxDepth: cfg.Source.MaxDepth, MaxNodes: cfg.Source.MaxNodes}
+		Took: took.Round(time.Millisecond).String(), Items: items, MaxDepth: cfg.Source.MaxDepth, MaxNodes: cfg.Source.MaxNodes, DepthLimited: res.DepthLimited}
 	if opts.Snapshot {
 		in.Skipped = res.Skipped
 		in.Shape = make(map[string]Shape, len(res.Nodes))

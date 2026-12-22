@@ -1,0 +1,43 @@
+{
+  "snapshot_version": 1,
+  "source_id": "extruder-01",
+  "endpoint": "opc.tcp://opcua-sim:4840/trailsource/sim",
+  "browse_roots": [
+    "nsu=urn:trailsource:sim:opcua;s=Plant"
+  ],
+  "fingerprint_version": 2,
+  "taken_at": "2026-12-19T12:00:00.000Z",
+  "fingerprint": "sha256:8fcd7f334d8b04f66e8036d7a53c2d0d080b6d7fab4f00883727cbcc62e9b5d7",
+  "truncated": false,
+  "depth_limited": true,
+  "browse_limits": {
+    "max_depth": 3,
+    "max_nodes": 5000
+  },
+  "session": {
+    "auth": "anonymous",
+    "security_policy": "None",
+    "security_mode": "None"
+  },
+  "skipped": [],
+  "items": [
+    {
+      "node_id": "ns=2;s=Plant.Line01.Extruder01.MeltPressureBar",
+      "browse_path": "Plant.Line01.Extruder01.MeltPressureBar",
+      "browse_name": "MeltPressureBar",
+      "namespace_index": 2,
+      "namespace_uri": "urn:trailsource:sim:opcua",
+      "node_class": "Variable",
+      "data_type": "Double",
+      "access_level": 1,
+      "user_access_level": 1,
+      "writable": false,
+      "user_writable": false,
+      "description": "MeltPressureBar of the extruder",
+      "normalized_path": "nsu=urn:trailsource:sim:opcua;s=Plant/{urn:trailsource:sim:opcua}Line01/{urn:trailsource:sim:opcua}Extruder01/{urn:trailsource:sim:opcua}MeltPressureBar",
+      "entity_key": "extruder-01/plant-line01-extruder01-meltpressurebar",
+      "value_rank": -1,
+      "array_dimensions": []
+    }
+  ]
+}

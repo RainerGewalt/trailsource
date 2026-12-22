@@ -30,6 +30,79 @@ func TestSkippedListsOnlyAccessDeniedNodes(t *testing.T) {
 	}
 }
 
+// A browse that entered a node at max_depth says so: it never looked below.
+func TestDepthLimitIsNamed(t *testing.T) {
+	for _, tc := range []struct {
+		depth   int
+		limited bool
+	}{{1, true}, {2, true}, {20, false}} {
+		res, err := browseTree(context.Background(), newFakeSpace(), []*ua.NodeID{ua.NewStringNodeID(1, "root")}, tc.depth, 100, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.DepthLimited != tc.limited {
+			t.Errorf("max_depth %d: depth limited %v, want %v", tc.depth, res.DepthLimited, tc.limited)
+		}
+		cfg, err := config.Parse([]byte("site: s\nline: l\ndevice: d\nsource:\n  endpoint: opc.tcp://plc.example:4840\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := inspection(cfg, sessionInfo{}, nil, res, InspectOptions{Snapshot: true}, 0).SnapshotFile("s", time.Now())
+		if f.DepthLimited == nil || *f.DepthLimited != tc.limited {
+			t.Errorf("max_depth %d: the snapshot file must say %v, got %v", tc.depth, tc.limited, f.DepthLimited)
+		}
+	}
+}
+
+// failingClient fails every read of one node, or its data type only, with a
+// status that is neither "gone" nor "access denied".
+type failingClient struct {
+	recordingClient
+	node, dataType string
+	status         ua.StatusCode
+}
+
+func (c *failingClient) Read(ctx context.Context, req *ua.ReadRequest) (*ua.ReadResponse, error) {
+	res, _ := c.recordingClient.Read(ctx, req)
+	for i, r := range req.NodesToRead {
+		if r.NodeID.StringID() == c.node {
+			return nil, c.status
+		}
+		if r.NodeID.StringID() == c.dataType && r.AttributeID == ua.AttributeIDDataType {
+			res.Results[i] = &ua.DataValue{Status: c.status}
+		}
+	}
+	return res, nil
+}
+
+// A node that exists but could not be read is listed as skipped, whatever the
+// reason: otherwise diff would report a failed read as a removed node or as a
+// changed data type.
+func TestFailedReadsAreMarkedOnTheSnapshotPath(t *testing.T) {
+	ids := []*ua.NodeID{ua.NewStringNodeID(1, "a"), ua.NewStringNodeID(1, "b")}
+	for _, tc := range []struct {
+		name               string
+		client             *failingClient
+		denied, unreadable bool
+	}{
+		{"node read fails", &failingClient{node: "b", status: ua.StatusBadTooManyOperations}, true, true},
+		{"node is gone", &failingClient{node: "b", status: ua.StatusBadNodeIDUnknown}, false, true},
+		{"data type fails", &failingClient{dataType: "b", status: ua.StatusBadInternalError}, true, false},
+		{"data type gone", &failingClient{dataType: "b", status: ua.StatusBadNodeIDUnknown}, false, true},
+		{"data type not supported", &failingClient{dataType: "b", status: ua.StatusBadAttributeIDInvalid}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := (&sessionSpace{client: tc.client, shape: true}).VariableAttributes(context.Background(), ids)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got[0].Denied || got[0].Unreadable || got[1].Denied != tc.denied || got[1].Unreadable != tc.unreadable {
+				t.Fatalf("a %+v, b %+v; want b denied %v unreadable %v", got[0], got[1], tc.denied, tc.unreadable)
+			}
+		})
+	}
+}
+
 func TestSkippedIsEmptyForAFullBrowse(t *testing.T) {
 	res, err := browseTree(context.Background(), newFakeSpace(), []*ua.NodeID{ua.NewStringNodeID(1, "root")}, 5, 100, nil)
 	if err != nil {
