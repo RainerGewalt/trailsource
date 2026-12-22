@@ -3,7 +3,25 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog; versions follow Semantic Versioning.
 
-## Unreleased
+## 0.1.6
+
+### Security
+
+- A user name or password in `source.endpoint`
+  (`opc.tcp://user:password@host`) is refused by every command that takes a
+  configuration, before it connects or writes anything. Up to 0.1.5 it was
+  accepted, and the address went with the password into the journal, the
+  state file, the log, the MQTT records and the retained health message, and
+  to the server in clear; it was never used to sign in. If you had such a
+  configuration, change the password: `docs/CONNECT_YOUR_SERVER.md`, "A
+  password was in the endpoint address". Any `@` in the address is refused,
+  because an unencoded `/` in a password makes the rest of it look like a
+  path; an `@` that belongs to the path is written `%40`. An address without
+  a host, or one that cannot be parsed, now stops the start as well. No
+  error message about `source.endpoint` repeats its value. `source.username`,
+  `source.password` and `source.password_file` are unchanged.
+
+## 0.1.5 - 2026-12-17
 
 ### Added
 
@@ -71,19 +89,6 @@ Keep a Changelog; versions follow Semantic Versioning.
 
 ### Security
 
-- A user name or password in `source.endpoint`
-  (`opc.tcp://user:password@host`) is refused by every command that takes a
-  configuration, before it connects or writes anything. Up to 0.1.5 it was
-  accepted, and the address went with the password into the journal, the
-  state file, the log, the MQTT records and the retained health message, and
-  to the server in clear; it was never used to sign in. If you had such a
-  configuration, change the password: `docs/CONNECT_YOUR_SERVER.md`, "A
-  password was in the endpoint address". Any `@` in the address is refused,
-  because an unencoded `/` in a password makes the rest of it look like a
-  path; an `@` that belongs to the path is written `%40`. An address without
-  a host, or one that cannot be parsed, now stops the start as well. No
-  error message about `source.endpoint` repeats its value. `source.username`,
-  `source.password` and `source.password_file` are unchanged.
 - Binaries, the container image and the checks are built with Go 1.26.12
   (the `go` line of `go.mod`, the Dockerfile build stage), and
   `golang.org/x/net` moves from v0.62.0 to v0.64.0. Together they fix
