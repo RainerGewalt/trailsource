@@ -11,8 +11,8 @@ Keep a Changelog; versions follow Semantic Versioning.
   server without a broker: nodes matched by NodeId with the namespace URI,
   so a reordered or renumbered server is no change; text output with `+`,
   `-`, `~` or `--json`; `--fail-on` chooses which kinds of change
-  (`added`, `removed`, `changed`, `shape`, `access`; default
-  `added,removed,changed,shape`) make it exit 1; exit 2 when the files
+  (`added`, `removed`, `changed`, `shape`, `write_lost`, `access`; default
+  all but `access`) make it exit 1; exit 2 when the files
   cannot be compared (truncated, another `max_depth` that a browse
   reached, different skipped nodes, other browse roots, other format
   versions, a fingerprint that does not match the items), with the cause
@@ -20,6 +20,11 @@ Keep a Changelog; versions follow Semantic Versioning.
   different skipped lists. The server's diagnostics object
   (`Server.ServerDiagnostics`), which holds nodes per connected client, is
   not compared. A note names sessions that differ in login or security.
+  Lost write access (`write_lost`) fails by default, whether the server or
+  only the session lost it. `diff` exits 2 when that cannot be told: another
+  kind of login (`user_context`) or rights the server did not return
+  (`access_unread`, recorded per variable). A new right to write is listed
+  with a note.
   State files of `run` are accepted as input.
 - `trailsource browse <opc.tcp://...> --snapshot-out <file>` takes a
   snapshot without a configuration file: an anonymous session without

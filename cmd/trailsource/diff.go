@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,10 +18,11 @@ import (
 )
 
 // defaultFailOn is the snapshot-test semantics of E-05: every difference from
-// the baseline fails, except access levels and descriptions.
-const defaultFailOn = "added,removed,changed,shape"
+// the baseline fails, except descriptions and access levels that did not lose
+// write access.
+const defaultFailOn = "added,removed,changed,shape,write_lost"
 
-var failKinds = []string{snapshotfile.KindAdded, snapshotfile.KindRemoved, snapshotfile.KindChanged, snapshotfile.KindShape, snapshotfile.KindAccess}
+var failKinds = []string{snapshotfile.KindAdded, snapshotfile.KindRemoved, snapshotfile.KindChanged, snapshotfile.KindShape, snapshotfile.KindWriteLost, snapshotfile.KindAccess}
 
 // diffOutput is the --json document of diff.
 type diffOutput struct {
@@ -45,8 +47,8 @@ func runDiff(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print the comparison as JSON")
-	failOn := fs.String("fail-on", defaultFailOn, "kinds of change that make diff exit 1: any of "+strings.Join(failKinds, ","))
-	allowIncomplete := fs.Bool("allow-incomplete", false, "compare truncated snapshots, snapshots of different depth and snapshots whose skipped lists differ")
+	failOn := fs.String("fail-on", defaultFailOn, "kinds of change that make diff exit 1: any of "+strings.Join(failKinds, ",")+"; access includes write_lost")
+	allowIncomplete := fs.Bool("allow-incomplete", false, "compare snapshots that are truncated or differ in depth, skipped lists or login, or lack access rights")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, `usage: trailsource diff [--json] [--fail-on kinds] [--allow-incomplete] <old.json> <new.json>
 
@@ -87,7 +89,15 @@ Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 	}
 	oldF, newF := loaded[0], loaded[1]
 	out := diffOutput{OldFingerprint: oldF.Fingerprint, NewFingerprint: newF.Fingerprint, FailOn: kinds, Failed: []string{}}
-	if problems := snapshotfile.Comparable(oldF, newF, *allowIncomplete); len(problems) > 0 {
+	problems := snapshotfile.Comparable(oldF, newF, *allowIncomplete)
+	var access []snapshotfile.Problem
+	if slices.Contains(kinds, snapshotfile.KindWriteLost) {
+		access = snapshotfile.AccessProblems(oldF, newF)
+	}
+	if !*allowIncomplete {
+		problems = append(problems, access...)
+	}
+	if len(problems) > 0 {
 		out.Problems = problems
 		if *asJSON {
 			writeJSON(stdout, out)
@@ -99,7 +109,21 @@ Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 	}
 	out.Comparable = true
 	out.Notes = notes(oldF, newF, *allowIncomplete)
+	for _, p := range access {
+		out.Notes = append(out.Notes, "compared despite: "+p.Detail)
+	}
 	res := snapshotfile.Compare(oldF, newF)
+	if res.AccessUnread > 0 {
+		out.Notes = append(out.Notes, fmt.Sprintf("the access rights of %d variable(s) could not be read by at least one of the browses; changes there are not listed", res.AccessUnread))
+	}
+	if res.WriteGained > 0 {
+		out.Notes = append(out.Notes, fmt.Sprintf("%d variable(s) can now be written that could not be written before", res.WriteGained))
+	}
+	if a, b := oldF.Session, newF.Session; a != nil && b != nil && a.Auth == b.Auth && a.Auth != "anonymous" {
+		if n := snapshotfile.UserOnlyWriteLost(oldF, newF); n > 0 {
+			out.Notes = append(out.Notes, fmt.Sprintf("on %d variable(s) only the session lost write access; the files do not record the user name, so check that both snapshots used the same user", n))
+		}
+	}
 	if res.ShapeOneSided > 0 && !oldF.FromState && !newF.FromState {
 		out.Notes = append(out.Notes, fmt.Sprintf("the array form of %d node(s) was read in only one file; shape changes of those nodes are not compared", res.ShapeOneSided))
 	}
@@ -120,7 +144,7 @@ Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 	out.Counts = map[string]int{snapshotfile.KindAdded: len(d.Added), snapshotfile.KindRemoved: len(d.Removed)}
 	changedNodes := map[string]bool{}
 	for _, c := range d.Changed {
-		out.Counts[snapshotfile.Kind(c.Field)]++
+		out.Counts[snapshotfile.Kind(c)]++
 		changedNodes[c.NodeID] = true
 	}
 	if !d.Empty() {
@@ -159,6 +183,9 @@ func parseFailOn(s string) ([]string, error) {
 		}
 		seen[k] = true
 		out = append(out, k)
+	}
+	if seen[snapshotfile.KindAccess] && !seen[snapshotfile.KindWriteLost] {
+		out = append(out, snapshotfile.KindWriteLost)
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("--fail-on names no kind; an empty list would never fail (use %s)", strings.Join(failKinds, ","))
@@ -218,7 +245,7 @@ func printDiff(w io.Writer, out diffOutput, files []string) {
 		fmt.Fprintf(w, "+ %-60s %s %s\n", safe(it.BrowsePath), safe(it.DataType), safe(it.Key()))
 	}
 	for _, c := range d.Changed {
-		fmt.Fprintf(w, "~ %-60s %s: %q -> %q (%s)\n", safe(c.NodeID), c.Field, c.Old, c.New, snapshotfile.Kind(c.Field))
+		fmt.Fprintf(w, "~ %-60s %s: %q -> %q (%s)\n", safe(c.NodeID), c.Field, c.Old, c.New, snapshotfile.Kind(c))
 	}
 	for _, u := range out.Namespaces.Removed {
 		fmt.Fprintf(w, "- namespace %s\n", safe(u))
@@ -226,9 +253,9 @@ func printDiff(w io.Writer, out diffOutput, files []string) {
 	for _, u := range out.Namespaces.Added {
 		fmt.Fprintf(w, "+ namespace %s\n", safe(u))
 	}
-	fmt.Fprintf(w, "\n%d added, %d removed, %d changed, %d shape, %d access, %d description; reason %s\n",
+	fmt.Fprintf(w, "\n%d added, %d removed, %d changed, %d shape, %d write_lost, %d access, %d description; reason %s\n",
 		out.Counts[snapshotfile.KindAdded], out.Counts[snapshotfile.KindRemoved], out.Counts[snapshotfile.KindChanged],
-		out.Counts[snapshotfile.KindShape], out.Counts[snapshotfile.KindAccess], out.Counts[snapshotfile.KindDescription], out.ReasonCode)
+		out.Counts[snapshotfile.KindShape], out.Counts[snapshotfile.KindWriteLost], out.Counts[snapshotfile.KindAccess], out.Counts[snapshotfile.KindDescription], out.ReasonCode)
 	if len(out.Failed) > 0 {
 		fmt.Fprintf(w, "fails on: %s\n", strings.Join(out.Failed, ","))
 	}

@@ -41,18 +41,18 @@ new  examples/interface-diff/after.json  sha256:a177046790528ebd2fe661421c8c47d0
 ~ ns=3;s=Plant.Extruder.MeltPressureBar                        array_dimensions: "[]" -> "[4]" (shape)
 ~ ns=3;s=Plant.Extruder.MeltPressureBar                        value_rank: "-1" -> "1" (shape)
 ~ ns=3;s=Plant.Extruder.MeltTempC                              data_type: "float64" -> "float32" (changed)
-~ ns=3;s=Plant.Extruder.RecipeId                               access_level: "3" -> "1" (access)
-~ ns=3;s=Plant.Extruder.RecipeId                               user_access_level: "3" -> "1" (access)
+~ ns=3;s=Plant.Extruder.RecipeId                               access_level: "3" -> "1" (write_lost)
+~ ns=3;s=Plant.Extruder.RecipeId                               user_access_level: "3" -> "1" (write_lost)
 
-1 added, 1 removed, 1 changed, 2 shape, 2 access, 0 description; reason source.node_removed
-fails on: added,changed,removed,shape
+1 added, 1 removed, 1 changed, 2 shape, 2 write_lost, 0 access, 0 description; reason source.node_removed
+fails on: added,changed,removed,shape,write_lost
 ```
 
 `-` is gone, `+` is new, `~` has changed. `value_rank` from `-1` to `1` is a
 single value that became an array. The namespace also moved from index 2 to
 3 and the server lists its nodes in another order; neither is reported,
-because neither is a change. The exit code is 1. The lost write access of
-`RecipeId` is listed but does not fail by default (`--fail-on` chooses).
+because neither is a change. `RecipeId` can no longer be written
+(`write_lost`). The exit code is 1; `--fail-on` chooses what counts.
 
 ## Compare your own server
 

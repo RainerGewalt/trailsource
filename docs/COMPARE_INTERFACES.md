@@ -20,11 +20,11 @@ new  examples/interface-diff/after.json  sha256:a177046790528ebd2fe661421c8c47d0
 ~ ns=3;s=Plant.Extruder.MeltPressureBar                        array_dimensions: "[]" -> "[4]" (shape)
 ~ ns=3;s=Plant.Extruder.MeltPressureBar                        value_rank: "-1" -> "1" (shape)
 ~ ns=3;s=Plant.Extruder.MeltTempC                              data_type: "float64" -> "float32" (changed)
-~ ns=3;s=Plant.Extruder.RecipeId                               access_level: "3" -> "1" (access)
-~ ns=3;s=Plant.Extruder.RecipeId                               user_access_level: "3" -> "1" (access)
+~ ns=3;s=Plant.Extruder.RecipeId                               access_level: "3" -> "1" (write_lost)
+~ ns=3;s=Plant.Extruder.RecipeId                               user_access_level: "3" -> "1" (write_lost)
 
-1 added, 1 removed, 1 changed, 2 shape, 2 access, 0 description; reason source.node_removed
-fails on: added,changed,removed,shape
+1 added, 1 removed, 1 changed, 2 shape, 2 write_lost, 0 access, 0 description; reason source.node_removed
+fails on: added,changed,removed,shape,write_lost
 ```
 
 The two files are made up, not taken from a plant.
@@ -35,12 +35,18 @@ The two files are made up, not taken from a plant.
 | `+` | the variable is new | yes (`added`) |
 | `~ ... (changed)` | another data type, name, path or node class | yes |
 | `~ ... (shape)` | single value to array or back, or another array size | yes |
-| `~ ... (access)` | read or write access changed (`1` read, `3` read and write) | no |
+| `~ ... (write_lost)` | the variable can no longer be written (`3` read and write, `1` read) | yes |
+| `~ ... (access)` | any other change of the access rights, also a new right to write | no, with a note for a new right to write |
 | `~ ... (description)` | another description | never |
 
 `--fail-on` names the kinds that make `diff` exit 1, for example
-`--fail-on removed,changed,shape,access` when new variables are fine and a
-lost write access is not. `--json` prints the same result for other tools.
+`--fail-on removed,changed,shape,write_lost` when new variables are fine.
+`access` includes `write_lost`. `--json` prints the same result for other
+tools.
+
+The server states two rights for every variable: `access_level` is what it
+allows in general, `user_access_level` what it allowed this session. `diff`
+reports both, so a changed variable and a changed user can be told apart.
 
 | Exit code | Meaning |
 |---|---|
@@ -124,6 +130,10 @@ compares anyway and names the reason in a `note` line.
 | `browse_depth` | different `--max-depth`, and one browse reached its limit | take both with the same, larger depth |
 | `truncated` | a browse stopped at `--max-nodes` | raise it, or name a `--root` |
 | `skipped_differs` | one browse could not read some nodes, for lack of rights or because a read failed | same login; try again |
+| `user_context` | the snapshots were taken with different kinds of login and the first one could write something, so a lost right may only be the other user's | same login for both |
+| `access_unread` | the server did not return the rights of a variable that may have been writable | try again; an account that may read them |
+
+The last two apply only while `write_lost` is in `--fail-on`.
 
 Different roots, an edited or damaged file and another file version are
 always refused.
@@ -139,8 +149,10 @@ always refused.
 - **Nodes below `max_depth`.** If both browses reached the same limit, `diff`
   compares and says so in a note.
 - **What the server hides.** With another login a server may show other
-  nodes. A note says when the two sessions differ in login kind or security;
-  another user name of the same kind is not recorded and not noticed.
+  nodes. A note says when the two sessions differ in login kind or security.
+  The user name is not recorded: two snapshots of different users look like
+  the same login, and a note asks you to check when only the session lost
+  the right to write.
 - **Connected clients.** The server's diagnostics (`Server.ServerDiagnostics`)
   list the sessions of the moment and are left out.
 

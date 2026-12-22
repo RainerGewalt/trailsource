@@ -205,7 +205,7 @@ fi
 
 # ---------------------------------------------------------------------------
 step "Compare two snapshots without a server (README, Try it without a server)"
-run_cli 1 '^fails on: added,changed,removed,shape$' "$ts" diff examples/interface-diff/before.json examples/interface-diff/after.json
+run_cli 1 '^fails on: added,changed,removed,shape,write_lost$' "$ts" diff examples/interface-diff/before.json examples/interface-diff/after.json
 run_cli 0 '^no change$' "$ts" diff examples/interface-diff/before.json examples/interface-diff/before.json
 
 # ---------------------------------------------------------------------------

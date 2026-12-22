@@ -48,6 +48,7 @@ type Inspection struct {
 type Shape struct {
 	ValueRank       *int32
 	ArrayDimensions *[]uint32
+	AccessUnread    []string // access attributes the server did not return
 }
 
 // ConnectError says that no session was opened, as opposed to a browse that
@@ -80,7 +81,7 @@ func (in *Inspection) SnapshotFile(sourceID string, takenAt time.Time) *snapshot
 	}
 	for _, it := range in.Items {
 		sh := in.Shape[it.NodeID]
-		f.Items = append(f.Items, snapshotfile.Item{Item: it, ValueRank: sh.ValueRank, ArrayDimensions: sh.ArrayDimensions})
+		f.Items = append(f.Items, snapshotfile.Item{Item: it, ValueRank: sh.ValueRank, ArrayDimensions: sh.ArrayDimensions, AccessUnread: sh.AccessUnread})
 	}
 	return f
 }
@@ -145,7 +146,7 @@ func inspection(cfg *config.Config, info sessionInfo, namespaces []string, res B
 		in.Skipped = res.Skipped
 		in.Shape = make(map[string]Shape, len(res.Nodes))
 		for _, n := range res.Nodes {
-			in.Shape[n.Item.NodeID] = Shape{ValueRank: n.ValueRank, ArrayDimensions: n.ArrayDimensions}
+			in.Shape[n.Item.NodeID] = Shape{ValueRank: n.ValueRank, ArrayDimensions: n.ArrayDimensions, AccessUnread: n.AccessUnread}
 		}
 	}
 	return in

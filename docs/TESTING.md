@@ -193,6 +193,12 @@ Recorded controls:
   `TestDiffFixtures/client_sessions` fails. With an address that holds a
   password accepted, `TestForBrowseRefusesCredentialsAndOtherAddresses`
   fails. Each file was restored and compared afterwards.
+- Write access in `diff`: with a lost CurrentWrite counted as `access`,
+  `TestDiffFixtures` and `TestKindOfAccessChanges` fail; with an unread
+  level taken as read, `TestDiffRefusesIncomparableFiles` fails on
+  `access_unread`, and with it not named by the browse,
+  `TestUnreadAccessLevelsAreNamed` fails; with other logins accepted,
+  `TestDiffRefusesIncomparableFiles` fails on `user_context`.
 
 ## Commands
 

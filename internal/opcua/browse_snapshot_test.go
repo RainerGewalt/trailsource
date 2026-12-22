@@ -13,6 +13,7 @@ import (
 	"github.com/gopcua/opcua/ua"
 
 	"github.com/RainerGewalt/trailsource/internal/config"
+	"github.com/RainerGewalt/trailsource/internal/inventory"
 )
 
 func TestSkippedListsOnlyAccessDeniedNodes(t *testing.T) {
@@ -100,6 +101,56 @@ func TestFailedReadsAreMarkedOnTheSnapshotPath(t *testing.T) {
 				t.Fatalf("a %+v, b %+v; want b denied %v unreadable %v", got[0], got[1], tc.denied, tc.unreadable)
 			}
 		})
+	}
+}
+
+// accessClient answers the access levels of one node with a status.
+type accessClient struct {
+	recordingClient
+	node   string
+	status ua.StatusCode
+}
+
+func (c *accessClient) Read(ctx context.Context, req *ua.ReadRequest) (*ua.ReadResponse, error) {
+	res, err := c.recordingClient.Read(ctx, req)
+	for i, r := range req.NodesToRead {
+		if r.AttributeID != ua.AttributeIDAccessLevel && r.AttributeID != ua.AttributeIDUserAccessLevel {
+			continue
+		}
+		res.Results[i] = &ua.DataValue{EncodingMask: ua.DataValueValue, Value: ua.MustVariant(uint8(3))}
+		if r.NodeID.StringID() == c.node {
+			res.Results[i] = &ua.DataValue{Status: c.status}
+		}
+	}
+	return res, err
+}
+
+// The inventory records an unread access level as 0. On the snapshot path it
+// is named as unread, or diff would report a lost write access; run does not
+// ask and gets nothing new.
+func TestUnreadAccessLevelsAreNamed(t *testing.T) {
+	ids := []*ua.NodeID{ua.NewStringNodeID(1, "a"), ua.NewStringNodeID(1, "b")}
+	for _, shape := range []bool{true, false} {
+		got, err := (&sessionSpace{client: &accessClient{node: "b", status: ua.StatusBadInternalError}, shape: shape}).VariableAttributes(context.Background(), ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := ""
+		if shape {
+			want = "access_level,user_access_level"
+		}
+		if len(got[0].AccessUnread) != 0 || strings.Join(got[1].AccessUnread, ",") != want {
+			t.Errorf("shape %v: a %v, b %v, want %q", shape, got[0].AccessUnread, got[1].AccessUnread, want)
+		}
+	}
+	res := BrowseResult{Nodes: []VariableNode{{NodeID: ids[1], Item: inventory.Item{NodeID: "ns=1;s=b"}, AccessUnread: []string{"access_level"}}}}
+	cfg, err := config.Parse([]byte("site: s\nline: l\ndevice: d\nsource:\n  endpoint: opc.tcp://plc.example:4840\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := inspection(cfg, sessionInfo{}, nil, res, InspectOptions{Snapshot: true}, 0).SnapshotFile("s", time.Now())
+	if len(f.Items[0].AccessUnread) != 1 {
+		t.Errorf("the snapshot file does not name the unread level: %+v", f.Items[0])
 	}
 }
 

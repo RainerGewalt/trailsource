@@ -13,6 +13,7 @@ import (
 	"github.com/gopcua/opcua/ua"
 
 	"github.com/RainerGewalt/trailsource/internal/inventory"
+	"github.com/RainerGewalt/trailsource/internal/snapshotfile"
 )
 
 // VariableNode is a browsed Variable node with the attributes the adapter needs.
@@ -25,6 +26,10 @@ type VariableNode struct {
 	// inventory.Item, so run, its records and its state files stay unchanged.
 	ValueRank       *int32
 	ArrayDimensions *[]uint32
+	// AccessUnread names the access attributes the server did not return
+	// ("access_level", "user_access_level"); Item then holds 0 for them.
+	// Filled only with BrowseOptions.Shape, like the two above.
+	AccessUnread []string
 }
 
 // BrowseOptions are optional parts of a browse that run never asks for.
@@ -99,6 +104,7 @@ type varAttrs struct {
 	DataType        string
 	ValueRank       *int32    // only when shape attributes were requested
 	ArrayDimensions *[]uint32 // only when shape attributes were requested; empty list = read, none given
+	AccessUnread    []string  // only when shape attributes were requested
 }
 
 // addressSpace is what the walker needs from a session. sessionSpace
@@ -387,7 +393,7 @@ func (w *walker) variable(ref nodeRef, path, norm string, a varAttrs) VariableNo
 		item.UserAccessLevel = *a.UserAccessLevel
 		item.UserWritable = ua.AccessLevelType(*a.UserAccessLevel)&ua.AccessLevelTypeCurrentWrite != 0
 	}
-	return VariableNode{NodeID: ref.ID, Item: item, ValueRank: a.ValueRank, ArrayDimensions: a.ArrayDimensions}
+	return VariableNode{NodeID: ref.ID, Item: item, ValueRank: a.ValueRank, ArrayDimensions: a.ArrayDimensions, AccessUnread: a.AccessUnread}
 }
 
 // Batch sizes stay well below common server operation limits
@@ -686,6 +692,15 @@ func (s *sessionSpace) readChunk(ctx context.Context, ids []*ua.NodeID, out []va
 		}
 		if s.shape {
 			a.ValueRank, a.ArrayDimensions = shapeOf(r[4], r[5])
+			// The inventory records an unread access level as 0, which reads
+			// like "no access": name it, so that diff does not take a failed
+			// read for a lost right.
+			if a.AccessLevel == nil {
+				a.AccessUnread = append(a.AccessUnread, snapshotfile.FieldAccessLevel)
+			}
+			if a.UserAccessLevel == nil {
+				a.AccessUnread = append(a.AccessUnread, snapshotfile.FieldUserAccessLevel)
+			}
 			// Snapshot path only: a node whose attributes the session may not
 			// read, or whose data type the server failed to return, is still
 			// recorded (as run records it), but it is listed as skipped, so

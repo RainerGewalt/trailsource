@@ -227,7 +227,7 @@ records, state files or the fingerprint: `run` neither reads nor writes it.
 | `browse_limits` | `max_depth` and `max_nodes` of the browse. |
 | `session` | How the session was secured: auth kind, policy, mode. Never a user name, password, certificate, key or path, and nothing about the machine that ran the browse. |
 | `skipped` | Sorted browse paths of nodes this browse could not fully see: variables the session was not allowed to read, or some of whose attributes it was not allowed to read (`BadUserAccessDenied`, `BadNotReadable`, `BadSecurityModeInsufficient`; such a variable is still in `items`, as `run` records it), variables whose read or whose data type failed with another error, and nodes whose references could not be browsed, whatever the reason, so their subtree is missing. A browse root is listed by its NodeId in URI form. Nodes that disappeared during the browse are not listed. |
-| `items` | The inventory items (as in `payload.nodes`), each with `value_rank` (`-1` scalar, `0` one or more dimensions, `n` exactly n dimensions) and `array_dimensions`. A missing member means "not read"; `0`, `-1` and `[]` are values and are always written. |
+| `items` | The inventory items (as in `payload.nodes`), each with `value_rank` (`-1` scalar, `0` one or more dimensions, `n` exactly n dimensions) and `array_dimensions`. A missing member means "not read"; `0`, `-1` and `[]` are values and are always written. `access_unread` lists the access members the server did not return; they hold `0`, which says nothing about the rights. |
 
 A state file of `run` (`state/<source_id>.inventory.json`) is accepted as
 input as well. It has no array form, so `value_rank` and `array_dimensions`
@@ -243,15 +243,16 @@ same root written in both forms counts as different roots.
 
 **Comparison.** Nodes are matched by NodeId in URI form, so a reordered
 server and a renumbered namespace are no change. Every change has a kind,
-and `--fail-on` (default `added,removed,changed,shape`; an empty list is a
-usage error) names the kinds that make `diff` exit 1:
+and `--fail-on` (default `added,removed,changed,shape,write_lost`; an empty
+list is a usage error) names the kinds that make `diff` exit 1:
 
 | Kind | Reported when |
 |---|---|
 | `added` / `removed` | the node is only in the new / only in the old file |
 | `changed` | `browse_name`, `browse_path`, `normalized_path`, `node_class` or `data_type` differ |
 | `shape` | `value_rank` or `array_dimensions` differ (both files must have read them) |
-| `access` | `access_level` or `user_access_level` differ |
+| `write_lost` | `access_level` or `user_access_level` held CurrentWrite (bit 1) and no longer does |
+| `access` | any other difference of `access_level` or `user_access_level`; `--fail-on access` includes `write_lost` |
 | `description` | the description differs; listed, never fails |
 
 `--json` prints `diff` in the structure of `payload.diff`, both
@@ -274,9 +275,14 @@ Keep baselines under version control. When the array form of a node was
 read in only one of the files, that node's shape is not compared and a note
 says how many nodes that concerns. Equal `skipped` lists are comparable and
 are named in a note, and so are a reached `max_depth` and two sessions with
-another kind of login or security. `--allow-incomplete` lifts only
-`truncated`, `browse_depth` and different `skipped` lists; the lifted causes
-stay in the notes. Usage
+another kind of login or security. While `write_lost` is in `--fail-on`,
+`diff` also exits 2 when it cannot tell whether write access was lost: the
+sessions used another kind of login and the old one could write a variable
+of both files, or a file does not name its login (a state file of `run`) and
+only the session lost the right (`user_context`); or the server did not
+return an access level that may have held CurrentWrite (`access_unread`).
+`--allow-incomplete` lifts `truncated`, `browse_depth`, different `skipped`
+lists and these two; the lifted causes stay in the notes. Usage
 errors and unreadable files are exit 2 too; `verify` exits 1 for those.
 
 **Server diagnostics.** Everything below `Server.ServerDiagnostics` is in
@@ -295,7 +301,7 @@ judgement. Typical effects on consumers:
 | `changed` `data_type` | typed consumers fail to decode or convert silently |
 | `shape`, scalar to array (`value_rank` -1 to 1) | typed consumers expect one value and get a list |
 | `changed` `browse_path` (rename or move) | bindings by path or name break; bindings by NodeId may survive |
-| `access`, write access removed | a writer fails; readers are unaffected |
+| `write_lost` | a writer fails; readers are unaffected |
 | `added` | usually harmless; a new value nobody records yet |
 | `description` | none for machines |
 

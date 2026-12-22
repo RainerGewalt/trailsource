@@ -73,7 +73,16 @@ type Item struct {
 	inventory.Item
 	ValueRank       *int32    `json:"value_rank,omitempty"`
 	ArrayDimensions *[]uint32 `json:"array_dimensions,omitempty"`
+	// AccessUnread names the access members the server did not return; they
+	// hold 0, which is no statement about the rights.
+	AccessUnread []string `json:"access_unread,omitempty"`
 }
+
+// The access members of an item, as Change.Field and AccessUnread name them.
+const (
+	FieldAccessLevel     = "access_level"      // what the server allows in general
+	FieldUserAccessLevel = "user_access_level" // what it allowed this session
+)
 
 // InventoryItems returns the plain inventory items.
 func (f *File) InventoryItems() []inventory.Item { return plain(f.Items) }
@@ -211,6 +220,8 @@ const (
 	ProblemTruncated          = "truncated"
 	ProblemBrowseDepth        = "browse_depth"
 	ProblemSkipped            = "skipped_differs"
+	ProblemUserContext        = "user_context"
+	ProblemAccessUnread       = "access_unread"
 )
 
 // check returns the problems of one file on its own.
@@ -344,17 +355,23 @@ const (
 	KindRemoved = "removed"
 	KindChanged = "changed"
 	KindShape   = "shape"
-	KindAccess  = "access"
+	// KindWriteLost is an access level that no longer holds CurrentWrite;
+	// KindAccess is every other change of an access level.
+	KindWriteLost = "write_lost"
+	KindAccess    = "access"
 	// KindDescription is listed but never makes a comparison fail.
 	KindDescription = "description"
 )
 
 // Kind returns the kind of a changed field.
-func Kind(field string) string {
-	switch field {
+func Kind(c inventory.Change) string {
+	switch c.Field {
 	case "value_rank", "array_dimensions":
 		return KindShape
-	case "access_level", "user_access_level":
+	case FieldAccessLevel, FieldUserAccessLevel:
+		if before, after := writes(c); before && !after {
+			return KindWriteLost
+		}
 		return KindAccess
 	case "description":
 		return KindDescription
@@ -376,6 +393,12 @@ type Result struct {
 	// ShapeOneSided counts nodes in both files whose array form was read in
 	// only one of them; for those, a shape change cannot be seen.
 	ShapeOneSided int `json:"-"`
+	// AccessUnread counts nodes in both files with an access level that one of
+	// the browses could not read; a change of it is not reported.
+	AccessUnread int `json:"-"`
+	// WriteGained counts nodes with an access level that now holds
+	// CurrentWrite and did not before.
+	WriteGained int `json:"-"`
 	// DiagnosticsDiffer is set when the server's own diagnostics (sessions,
 	// subscriptions) differ. They are not part of Diff.
 	DiagnosticsDiffer bool `json:"-"`
@@ -393,11 +416,21 @@ func Compare(oldF, newF *File) Result {
 	for _, it := range oldItems {
 		oldByKey[it.Key()] = it
 	}
-	oneSided := 0
+	oneSided, accessUnread := 0, 0
+	unread := map[string]bool{} // node id and field
 	for _, it := range newItems {
 		prev, both := oldByKey[it.Key()]
 		if !both {
 			continue
+		}
+		n := len(unread)
+		for _, field := range []string{FieldAccessLevel, FieldUserAccessLevel} {
+			if !readAccess(oldF, prev, field) || !readAccess(newF, it, field) {
+				unread[it.NodeID+"\x00"+field] = true
+			}
+		}
+		if len(unread) > n {
+			accessUnread++
 		}
 		if prev.Description != it.Description {
 			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: "description", Old: prev.Description, New: it.Description})
@@ -412,6 +445,17 @@ func Compare(oldF, newF *File) Result {
 			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: "array_dimensions", Old: dims(*prev.ArrayDimensions), New: dims(*it.ArrayDimensions)})
 		}
 	}
+	kept, gained := d.Changed[:0], map[string]bool{}
+	for _, c := range d.Changed {
+		if unread[c.NodeID+"\x00"+c.Field] {
+			continue
+		}
+		if before, after := writes(c); !before && after {
+			gained[c.NodeID] = true
+		}
+		kept = append(kept, c)
+	}
+	d.Changed = kept
 	sort.SliceStable(d.Changed, func(i, j int) bool {
 		if d.Changed[i].NodeID == d.Changed[j].NodeID {
 			return d.Changed[i].Field < d.Changed[j].Field
@@ -419,7 +463,7 @@ func Compare(oldF, newF *File) Result {
 		return d.Changed[i].NodeID < d.Changed[j].NodeID
 	})
 	oldNS, newNS := uris(oldItems), uris(newItems)
-	r := Result{Diff: d, Namespaces: Namespaces{Added: []string{}, Removed: []string{}}, ShapeOneSided: oneSided,
+	r := Result{Diff: d, Namespaces: Namespaces{Added: []string{}, Removed: []string{}}, ShapeOneSided: oneSided, AccessUnread: accessUnread, WriteGained: len(gained),
 		DiagnosticsDiffer: !inventory.Compute(plain(oldDiagnostics), plain(newDiagnostics)).Empty()}
 	for u := range newNS {
 		if !oldNS[u] {

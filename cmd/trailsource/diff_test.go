@@ -119,6 +119,38 @@ func fixtures() map[string]any {
 	acc[1].AccessLevel, acc[1].UserAccessLevel, acc[1].Writable, acc[1].UserWritable = 3, 3, true, true
 	out["access.json"] = fixtureFile(acc...)
 
+	// From access.json on: the server keeps the variable writable, only this
+	// session may no longer write; the same with a login; the same variable
+	// read with another login; its access levels not returned; and a state
+	// file of run, which does not say how it logged in.
+	withAccess := func(access, user uint8) []snapshotfile.Item {
+		items := baseItems(2, plantURI)
+		items[1].AccessLevel, items[1].UserAccessLevel = access, user
+		items[1].Writable, items[1].UserWritable = access&2 != 0, user&2 != 0
+		return items
+	}
+	asUser := func(f *snapshotfile.File) *snapshotfile.File {
+		f.Session.Auth = "username"
+		return f
+	}
+	out["access-user.json"] = fixtureFile(withAccess(3, 1)...)
+	out["access-login.json"] = asUser(fixtureFile(withAccess(3, 3)...))
+	out["access-login-user.json"] = asUser(fixtureFile(withAccess(3, 1)...))
+	unread := fixtureFile(withAccess(0, 0)...)
+	unread.Items[1].AccessUnread = []string{snapshotfile.FieldAccessLevel, snapshotfile.FieldUserAccessLevel}
+	out["access-unread.json"] = unread
+	unreadUser := fixtureFile(withAccess(1, 0)...)
+	unreadUser.Items[1].AccessUnread = []string{snapshotfile.FieldUserAccessLevel}
+	out["access-unread-user.json"] = unreadUser
+	writable := &inventory.Snapshot{SourceID: "extruder-01", Endpoint: "opc.tcp://opcua-sim:4840/trailsource/sim",
+		BrowseRoots: []string{"nsu=" + plantURI + ";s=Plant"}, Generation: 3, FingerprintVersion: inventory.FingerprintVersion,
+		TakenAt: "2026-11-24T08:00:00.000Z"}
+	for _, it := range fixtureFile(withAccess(3, 3)...).Items {
+		writable.Items = append(writable.Items, it.Item)
+	}
+	writable.Fingerprint = inventory.Fingerprint(writable.Items)
+	out["state-writable.json"] = writable
+
 	desc := baseItems(2, plantURI)
 	desc[0].Description = "state machine of the line"
 	out["description.json"] = fixtureFile(desc...)
@@ -267,6 +299,40 @@ func TestDiffFixtures(t *testing.T) {
 		// (5)
 		{name: "access only", args: []string{"base.json", "access.json"}, code: 0, fields: []string{"access_level", "user_access_level"}},
 		{name: "access failing", args: []string{"--fail-on", "access", "base.json", "access.json"}, code: 1},
+		// write access: a loss fails by default, whether the server or only
+		// this session lost it; a gain is listed and noted
+		{name: "write access gained", args: []string{"base.json", "access.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+			if out.Counts["access"] != 2 || out.Counts["write_lost"] != 0 || !strings.Contains(strings.Join(out.Notes, " "), "1 variable(s) can now be written") {
+				t.Errorf("want two access changes and a note: %+v", out)
+			}
+		}},
+		{name: "write access lost", args: []string{"access.json", "base.json"}, code: 1, fields: []string{"access_level", "user_access_level"}, check: func(t *testing.T, out diffOutput) {
+			if strings.Join(out.Failed, ",") != "write_lost" || out.Counts["access"] != 0 {
+				t.Errorf("want write_lost only: %+v", out)
+			}
+		}},
+		{name: "write access lost by the session", args: []string{"access.json", "access-user.json"}, code: 1, fields: []string{"user_access_level"}},
+		{name: "write access lost, not asked", args: []string{"--fail-on", "added,removed", "access.json", "base.json"}, code: 0, fields: []string{"access_level", "user_access_level"}},
+		{name: "access includes write_lost", args: []string{"--fail-on", "access", "access.json", "base.json"}, code: 1},
+		{name: "same kind of login", args: []string{"access-login.json", "access-login-user.json"}, code: 1, check: func(t *testing.T, out diffOutput) {
+			if !strings.Contains(strings.Join(out.Notes, " "), "do not record the user name") {
+				t.Errorf("want a note on the user: %v", out.Notes)
+			}
+		}},
+		{name: "other login, rights not asked", args: []string{"--fail-on", "added,removed", "access.json", "access-login.json"}, code: 0},
+		{name: "unread rights, not asked", args: []string{"--fail-on", "added,removed", "access.json", "access-unread.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+			if len(out.Diff.Changed) != 0 || !strings.Contains(strings.Join(out.Notes, " "), "access rights of 1 variable(s) could not be read") {
+				t.Errorf("an unread level is no change, but is named: %+v %v", out.Diff.Changed, out.Notes)
+			}
+		}},
+		// nothing to lose: the variable was never writable
+		{name: "unread rights, never writable", args: []string{"base.json", "access-unread.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+			if len(out.Diff.Changed) != 0 {
+				t.Errorf("want no change: %+v", out.Diff.Changed)
+			}
+		}},
+		{name: "unread user rights, never writable", args: []string{"access-unread-user.json", "access-unread-user.json"}, code: 0, check: func(t *testing.T, out diffOutput) {}},
+		{name: "state file, server lost write access", args: []string{"state-writable.json", "base.json"}, code: 1, fields: []string{"access_level", "user_access_level"}},
 		// (6)
 		{name: "added only, not failing", args: []string{"--fail-on", "removed,changed", "base.json", "added.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
 			if len(out.Diff.Added) != 1 || len(out.Failed) != 0 {
@@ -395,6 +461,10 @@ func TestDiffRefusesIncomparableFiles(t *testing.T) {
 		{"base.json", "depth-3.json", snapshotfile.ProblemBrowseDepth, true},
 		{"depth-3.json", "base.json", snapshotfile.ProblemBrowseDepth, true},
 		{"base.json", "depth-16-unknown.json", snapshotfile.ProblemBrowseDepth, true},
+		{"access.json", "access-login.json", snapshotfile.ProblemUserContext, true},
+		{"state-writable.json", "access-user.json", snapshotfile.ProblemUserContext, true},
+		{"access.json", "access-unread.json", snapshotfile.ProblemAccessUnread, true},
+		{"access-unread.json", "access-unread.json", snapshotfile.ProblemAccessUnread, true},
 		{"base.json", "tampered.json", snapshotfile.ProblemFingerprint, false},
 		{"base.json", "duplicate.json", snapshotfile.ProblemDuplicate, false},
 	}
