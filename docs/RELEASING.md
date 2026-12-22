@@ -111,10 +111,10 @@ the base image has moved, update `NOTICE` and
 
 ## 5. Checksums, SBOM and signature
 
-These are produced by the release orchestration with the project's own
-release identity, not by this repository. The orchestration holds the
-signing key; no key, token or password is stored in the repository, in
-`dist/` or in a log.
+These are produced by the release orchestration on the release host with
+the project's own release identity, not by this repository. The
+orchestration holds the signing keys; no key, token or password is stored
+in the repository, in `dist/` or in a log.
 
 What this repository hands over:
 
@@ -122,17 +122,24 @@ What this repository hands over:
 - the two checked images and the version;
 - `qualify.json` of the tagged commit.
 
-What comes back and is published next to the archives:
+What comes back, with the names used since 0.1.5, and is published next to
+the archives and `checksums.txt`:
 
-- a signature over `checksums.txt`;
-- an SBOM for the archives and for the image;
-- a signature bound to the image digest;
-- the public part of the release identity and the command that verifies
-  each of the above, for the release notes.
+| File | Content |
+|---|---|
+| `<archive>.spdx.json` (six), `amd64.spdx.json`, `arm64.spdx.json` | SBOM (SPDX 2.3) of each archive and of each image |
+| `qualification.json` | commit, `dirty`, `result`, and every step with its exit code and the SHA-256 of its log: the steps of step 1, `first-use`, and step 4 for the archives and both images |
+| `images.json` | commit, version, and the digests of the image index and of the two platform manifests |
+| `trailsource-<version>.intoto.json` | in-toto statement (SLSA provenance v1) that names the commit and the SHA-256 of all files above and of the archives |
+| `trailsource-<version>.sigs.json` | Ed25519 signatures and the two public keys, base64 |
+| `RELEASE-VERIFY.md` | the fingerprints of both keys, the image digests and the commands that verify all of it |
 
-A release is not published without them. The file names, the signature
-format and the verification commands are defined by the orchestration and
-are recorded here once the first release has used them.
+Two independent keys sign: `release` signs the statement, `checksums.txt`,
+`qualification.json` and `images.json`; `accept`, the independent reviewer,
+signs the statement. Each signature covers the ASCII text
+`trail:<role>:v1`, one zero byte and the bytes of the file.
+
+A release is not published without them.
 
 ## 6. Publish
 
@@ -141,24 +148,21 @@ release and the image push are public and cannot be taken back.
 
 - The GitHub release for the tag gets the archives, `checksums.txt` and
   the files of step 5. The release text is the `release.header` of
-  `.goreleaser.yaml` plus the image location and the verification
-  commands.
-- The image is pushed as one multi-platform manifest:
+  `.goreleaser.yaml` plus the image location with its digest, the section
+  of `CHANGELOG.md` and the text of `RELEASE-VERIFY.md`.
+- The image goes to Docker Hub as one multi-platform OCI index,
+  `docker.io/rainergewalt/trailsource:<version>`. What is pushed are the
+  images that were checked in step 4 and signed in step 5, unchanged: the
+  index and both manifests have the digests of the signed `images.json`.
+  Do not build again for the push; a second build has other digests.
+- The image carries the label `org.opencontainers.image.revision=<commit>`.
+- There is no `latest` tag on Docker Hub; do not push one.
 
-  ```sh
-  docker buildx build --platform linux/amd64,linux/arm64 \
-    --build-arg VERSION=<version> \
-    --label org.opencontainers.image.title=trailsource \
-    --label org.opencontainers.image.licenses=Apache-2.0 \
-    --label org.opencontainers.image.version=<version> \
-    --label org.opencontainers.image.revision=<commit> \
-    -t docker.io/<dockerhub-namespace>/trailsource:<version> \
-    -t docker.io/<dockerhub-namespace>/trailsource:latest \
-    --push .
-  ```
+Compare before the release is announced:
 
-  `<dockerhub-namespace>` is a placeholder: the Docker Hub account does not
-  exist yet. Do not push to any namespace until it is set here.
+```sh
+docker buildx imagetools inspect docker.io/rainergewalt/trailsource:<version>
+```
 
 ## 7. Verify from outside
 
@@ -166,16 +170,17 @@ After publishing, on a machine or in a directory that has none of the
 build's files:
 
 - download the archives and `checksums.txt` from the GitHub release;
-  `sha256sum -c checksums.txt` passes; the signature over `checksums.txt`
-  verifies with the published release identity;
+  `sha256sum -c checksums.txt --ignore-missing` passes; the commands of
+  `RELEASE-VERIFY.md` verify both signatures of the statement and the
+  signatures over `checksums.txt`, `qualification.json` and `images.json`;
 - `make check-release DIST=<download dir>` passes on the downloaded
   archives;
-- pull the image by tag for both platforms; the digest is the signed one;
-  `make check-release IMAGE=<ref>` passes; `docker run --rm <ref> version`
-  prints the version;
+- pull the image by tag for both platforms; the digest is the one in the
+  signed `images.json`; `make check-release IMAGE=<ref>` passes;
+  `docker run --rm <ref> version` prints the version;
 - `go install github.com/RainerGewalt/trailsource/cmd/trailsource@v<version>`
   builds, and the binary prints the version;
-- `make first-use RELEASE=<version> FIRST_USE_IMAGE=<image repository>`
+- `make first-use RELEASE=<version> FIRST_USE_IMAGE=docker.io/rainergewalt/trailsource`
   walks through the README against the published tag, archive and image.
 
 Any failure here is a defect of the release and is fixed by a new patch
@@ -191,16 +196,16 @@ Container Registry. From 0.1.5 it is published to Docker Hub.
   A deployment pinned to one of them keeps working.
 - `ghcr.io/rainergewalt/trailsource` gets no tags after `0.1.4`. Its
   `latest` stays at 0.1.4 and is therefore no longer the latest release.
-- From 0.1.5 the image is on Docker Hub. Its location is announced with
-  the release, in the release notes and in the README.
+- From 0.1.5 the image is `docker.io/rainergewalt/trailsource`, one tag per
+  version and no `latest`. The release notes give the digest.
 
 To switch, replace the image reference and pin the version:
 
 ```sh
 # up to 0.1.4
 docker pull ghcr.io/rainergewalt/trailsource:0.1.4
-# from 0.1.5: the reference given in the release notes
-docker pull <image reference from the release notes>:0.1.5
+# from 0.1.5
+docker pull docker.io/rainergewalt/trailsource:<version>
 ```
 
 Nothing else changes: the same entrypoint, the same user (uid 10001), the
