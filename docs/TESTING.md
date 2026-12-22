@@ -139,6 +139,15 @@ check that it is identical.
 
 Recorded controls:
 
+- `TestTLSWithAnUnencryptedAddressNeverConnects`,
+  `TestSchemeDecidesTheTransport`, `TestReconnectKeepsTLS`,
+  `TestTLSNeedsAnAddressThatUsesIt` and
+  `TestTLSWithoutATLSAddressStopsBeforeConnecting`: 18 mutations, each of
+  which makes at least one of them fail: either of the two checks left out;
+  the check applied without `mqtt.tls.enabled`; the address rewritten; the
+  value quoted in the error; the default or a missing scheme not named; the
+  TLS settings not handed to the library; and each of the ten schemes taken
+  for the opposite of what it is.
 - `TestLoginInTheBrokerAddressWorksAndIsNotLogged`,
   `TestTimeoutDoesNotShowTheLogin`, `TestAddressShownForTheBroker`,
   `TestMalformedBrokerAddressIsNotRepeated`,

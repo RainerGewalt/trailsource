@@ -46,6 +46,10 @@ func New(options Options) (*Publisher, error) {
 	if _, err := parseBroker(options.Broker); err != nil {
 		return nil, err
 	}
+	// The configuration is checked the same way; no caller gets past this.
+	if err := CheckTLS(options.Broker, options.UseTLS); err != nil {
+		return nil, err
+	}
 	if options.connectWait == 0 {
 		options.connectWait = 25 * time.Second
 	}

@@ -384,3 +384,36 @@ func TestLoginBelongsInItsOwnSettings(t *testing.T) {
 		t.Fatalf("%q %q", cfg.Source.Username, cfg.Source.Password)
 	}
 }
+
+// TLS switched on needs an address that uses it, whatever the address comes
+// from: written, set by the environment, or the default.
+func TestTLSNeedsAnAddressThatUsesIt(t *testing.T) {
+	t.Setenv("TS_TEST_BROKER", "tcp://Reader:Geheim@h:8883")
+	load := func(mqtt string) error {
+		path := filepath.Join(t.TempDir(), "c.yaml")
+		if err := os.WriteFile(path, append(withEndpoint("opc.tcp://h"), mqtt...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := Load(path)
+		return err
+	}
+	for _, broker := range []string{
+		"", "  broker: ''\n", "  broker: ${TS_TEST_BROKER}\n", "  broker: ${TS_TEST_UNSET_BROKER}\n",
+		"  broker: Reader:Geheim@h:8883\n", "  broker: mqtt://h\n", "  broker: ws://h\n", "  broker: unix:///run/m.sock\n",
+	} {
+		err := load("mqtt:\n" + broker + "  tls:\n    enabled: true\n")
+		if err == nil || !strings.Contains(err.Error(), "mqtt.tls.enabled is true") || strings.Contains(err.Error(), "Reader") || strings.Contains(err.Error(), "Geheim") {
+			t.Errorf("%q: %v", broker, err)
+		}
+		if err := load("mqtt:\n" + broker + "  tls:\n    enabled: false\n"); err != nil {
+			t.Errorf("%q without TLS: %v", broker, err)
+		}
+	}
+	for _, scheme := range []string{"ssl", "tls", "mqtts", "mqtt+ssl", "tcps", "wss", "SSL"} {
+		for _, enabled := range []string{"true", "false"} {
+			if err := load("mqtt:\n  broker: " + scheme + "://h:8883\n  tls:\n    enabled: " + enabled + "\n"); err != nil {
+				t.Errorf("%s, enabled %s: %v", scheme, enabled, err)
+			}
+		}
+	}
+}

@@ -327,6 +327,22 @@ settings; the log shows only scheme, host and port of the address. Up to
 0.1.5 the log held the whole address, password included: if yours did,
 change that password and treat the old logs as confidential.
 
+For a broker with TLS, the scheme of the address switches it on, and
+`mqtt.tls` holds the certificates:
+
+```yaml
+mqtt:
+  broker: ssl://broker.example:8883   # wss:// for a WebSocket
+  tls:
+    enabled: true                     # refuses an address without TLS
+    ca_cert: /etc/trailsource/broker-ca.pem
+```
+
+`ssl://`, `tls://`, `mqtts://`, `mqtt+ssl://`, `tcps://` and `wss://` use TLS;
+`tcp://`, `mqtt://`, `ws://`, `unix://` and an address without a scheme do
+not. Set `enabled: true` whenever the connection has to be encrypted: without
+it, `tcp://` connects in clear.
+
 The retained health message shows the state of the source as
 `last_event` and `last_seen` (see `docs/STATUS.md`):
 `source.connection_established` or `source.inventory_initial` with a
@@ -363,6 +379,30 @@ After a start with the corrected address new records no longer hold the old
 one, and the retained health message is replaced. The state file
 `<source-id>.inventory.json` keeps it until the address space changes.
 
+## TLS was switched on, but the connection was not encrypted
+
+Up to 0.1.5, `mqtt.tls.enabled: true` did not encrypt anything when
+`mqtt.broker` was a `tcp://`, `mqtt://`, `ws://` or `unix://` address, had no
+scheme or was not set. There was no warning. Since 0.1.6 such a configuration
+stops the start with `mqtt.tls.enabled is true, but mqtt.broker ... connects
+without TLS`. If you see that message after an update:
+
+1. Change the password of the broker login. It went over the network in
+   clear with every connection, also when the broker accepts only TLS on that
+   port and never let TrailSource in: the login is the first thing sent.
+   Over `unix://` it did not leave the machine.
+2. Change the address to a TLS scheme and to the TLS port of the broker,
+   often 8883 instead of 1883, and check `mqtt.tls.ca_cert`. From then on the
+   broker's certificate is checked, so a wrong CA or host name now stops the
+   connection. `config_version` changes with the address.
+3. Treat the records sent until then as readable by others on that network,
+   and as not protected against changes on the way. The local journal is not
+   affected; `trailsource verify` checks it, and a consumer can compare what
+   it received with the journal.
+
+Do not set `enabled: false` to get rid of the message, unless the connection
+is meant to be unencrypted.
+
 ## When it does not work
 
 | Symptom | Likely cause |
@@ -372,6 +412,7 @@ one, and the retained health message is replaced. The state file
 | `BadIdentityTokenRejected`, `BadUserAccessDenied` at session level | Wrong user or token type not offered on that endpoint (`endpoints` lists the token types). |
 | `source.endpoint must not hold a user name or password` | The address contains an `@`. Use `source.auth: username` (step 4); write an `@` that belongs to the path as `%40`. |
 | `mqtt.broker is not a valid address` | A character in the login is not encoded: write `/` as `%2F`, `@` as `%40`, `:` as `%3A`, or use `mqtt.username` and `mqtt.password`, which take every character. |
+| `mqtt.tls.enabled is true, but mqtt.broker ... connects without TLS` | The address has no TLS scheme. See "TLS was switched on, but the connection was not encrypted" above. |
 | `... text not shown` in an MQTT message of the log | The text held a part of the login or of the parameters of `mqtt.broker`, or the address cannot be read reliably. The type of the error is shown instead. |
 | `browse root ... unreadable: BadNodeIdUnknown` | The root NodeId does not exist; namespace indexes can differ between servers and firmware versions. |
 | `browse: ... context deadline exceeded` | Raise `browse_timeout_s` or narrow `browse_roots`. |

@@ -8,10 +8,43 @@ import (
 	"strings"
 )
 
-// brokerSchemes are the schemes the MQTT library connects with.
+// DefaultBroker is the address used when mqtt.broker is not set.
+const DefaultBroker = "tcp://localhost:1883"
+
+// brokerSchemes are the schemes the MQTT library connects with, and whether
+// it encrypts the connection. Only the scheme decides that (openConnection):
+// for the others the library ignores a TLS configuration without a word.
 var brokerSchemes = map[string]bool{
-	"tcp": true, "mqtt": true, "ws": true, "wss": true, "unix": true,
-	"ssl": true, "tls": true, "mqtts": true, "mqtt+ssl": true, "tcps": true,
+	"tcp": false, "mqtt": false, "ws": false, "unix": false,
+	"ssl": true, "tls": true, "mqtts": true, "mqtt+ssl": true, "tcps": true, "wss": true,
+}
+
+// CheckTLS refuses an address that would connect without TLS although TLS is
+// switched on. The address is not rewritten: the port usually differs as
+// well, and only the operator knows it. The error names the scheme at most.
+func CheckTLS(broker string, enabled bool) error {
+	if !enabled {
+		return nil
+	}
+	u, err := parseBroker(broker)
+	if err != nil {
+		return err
+	}
+	encrypted, known := brokerSchemes[u.Scheme]
+	if encrypted {
+		return nil
+	}
+	scheme := u.Scheme + "://"
+	switch {
+	case broker == DefaultBroker:
+		scheme = DefaultBroker + ", the default when it is not set"
+	case !strings.Contains(broker, "://"):
+		scheme = "no scheme, which means tcp://"
+	case !known:
+		scheme = "a scheme that is not supported"
+	}
+	return fmt.Errorf("mqtt.tls.enabled is true, but mqtt.broker (%s) connects without TLS, login included; refusing to connect. "+
+		"Use ssl://, tls://, mqtts://, mqtt+ssl://, tcps:// or wss:// and the TLS port of the broker", scheme)
 }
 
 // addressNotShown stands for an address that could hold a login in a place
@@ -88,8 +121,10 @@ func newRedactor(o Options) redactor {
 	case misread:
 	case u.Scheme == "unix":
 		r.address = "unix://" + u.Host + u.Path
-	case brokerSchemes[u.Scheme] && u.Host != "":
-		r.address = u.Scheme + "://" + u.Host
+	case u.Host != "":
+		if _, known := brokerSchemes[u.Scheme]; known {
+			r.address = u.Scheme + "://" + u.Host
+		}
 	}
 	return r
 }

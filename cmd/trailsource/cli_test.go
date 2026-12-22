@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // The command line is tested as a user runs it: the test binary re-executes
@@ -193,5 +196,50 @@ func TestMalformedBrokerAddressIsNotPrinted(t *testing.T) {
 				t.Errorf("%q is printed or written:\n%s", part, all)
 			}
 		}
+	}
+}
+
+// TLS switched on with an address without TLS stops every command before
+// the broker sees a connection, and nothing is written.
+func TestTLSWithoutATLSAddressStopsBeforeConnecting(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	var connections atomic.Int32
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			connections.Add(1)
+			_ = c.Close()
+		}
+	}()
+	for _, scheme := range []string{"tcp://", "mqtt://", "ws://", ""} {
+		for _, command := range []string{"run", "browse", "config-version"} {
+			dir := t.TempDir()
+			cfg := "site: a\nline: b\ndevice: c\nsource:\n  endpoint: opc.tcp://" + l.Addr().String() + "\nmqtt:\n  broker: " + scheme + "Reader:Geheim@" + l.Addr().String() +
+				"\n  tls:\n    enabled: true\njournal:\n  enabled: true\n"
+			if err := os.WriteFile(filepath.Join(dir, "c.yaml"), []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stdout, stderr, code := runCLI(t, dir, command, "--config", "c.yaml")
+			if code != 1 || stdout != "" || !strings.Contains(stderr, "mqtt.tls.enabled is true") {
+				t.Errorf("%s %s: exit %d\n%s%s", command, scheme, code, stdout, stderr)
+			}
+			if strings.Contains(stderr, "Reader") || strings.Contains(stderr, "Geheim") {
+				t.Errorf("%s %s prints the login:\n%s", command, scheme, stderr)
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+				t.Errorf("files left behind: %v %v", files, err)
+			}
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := connections.Load(); n != 0 {
+		t.Errorf("%d connection(s) were made", n)
 	}
 }

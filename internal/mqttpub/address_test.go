@@ -56,16 +56,21 @@ func captureLog(t *testing.T) *logBuffer {
 type login struct{ user, password string }
 
 // testBroker answers every CONNECT with code and hands on the login it got.
-// It drops the first keep connections right after the answer; a negative
-// keep accepts connections and never answers.
+// It drops the first connections, as many as drop says, right after the
+// answer; with a negative drop it never answers.
 func testBroker(t *testing.T, code byte, drop int) (addr string, logins chan login) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = l.Close() })
 	logins = make(chan login, 16)
+	serveMQTT(t, l, code, drop, logins)
+	return l.Addr().String(), logins
+}
+
+func serveMQTT(t *testing.T, l net.Listener, code byte, drop int, logins chan login) {
+	t.Cleanup(func() { _ = l.Close() })
 	go func() {
 		for n := 0; ; n++ {
 			c, err := l.Accept()
@@ -102,7 +107,6 @@ func testBroker(t *testing.T, code byte, drop int) (addr string, logins chan log
 			}(n)
 		}
 	}()
-	return l.Addr().String(), logins
 }
 
 // A login in mqtt.broker keeps working, decoded, and wins over the separate

@@ -18,6 +18,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/RainerGewalt/trailsource/internal/evidence"
+	"github.com/RainerGewalt/trailsource/internal/mqttpub"
 )
 
 // DefaultSecretKeys are masked before hashing. The list mirrors the stdlib
@@ -380,7 +381,7 @@ func (c *Config) applyDefaults() {
 		c.Producer.ID = "trailsource-" + c.Source.ID
 	}
 	if c.MQTT.Broker == "" {
-		c.MQTT.Broker = "tcp://localhost:1883"
+		c.MQTT.Broker = mqttpub.DefaultBroker
 	}
 	if c.MQTT.ClientID == "" {
 		c.MQTT.ClientID = c.Producer.ID
@@ -433,6 +434,9 @@ func (c *Config) validate() error {
 		case c.Source.SecurityPolicy != "None" && c.Source.SecurityMode == "None":
 			errs = append(errs, fmt.Errorf("source.security_policy %s needs security_mode Sign or SignAndEncrypt; with None the channel is not secured", c.Source.SecurityPolicy))
 		}
+	}
+	if err := mqttpub.CheckTLS(c.MQTT.Broker, c.MQTT.TLS.Enabled); err != nil {
+		errs = append(errs, err)
 	}
 	if c.MQTT.QoS < 0 || c.MQTT.QoS > 2 {
 		errs = append(errs, fmt.Errorf("mqtt.qos must be 0, 1 or 2, got %d", c.MQTT.QoS))

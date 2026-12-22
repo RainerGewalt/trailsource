@@ -32,6 +32,19 @@ Keep a Changelog; versions follow Semantic Versioning.
   cannot be parsed stops the start at once with a message that does not
   repeat it. If you had a login in the address, change the password if
   others can read the logs, and use `mqtt.username` and `mqtt.password`.
+- `mqtt.tls.enabled: true` with an address that connects without TLS is
+  refused at the start: `tcp://`, `mqtt://`, `ws://`, `unix://`, an address
+  without a scheme, and the default when `mqtt.broker` is not set. Up to
+  0.1.5 the connection was then made **without encryption and without a
+  warning**, and the login and all records went over the network in clear;
+  `ca_cert`, `client_cert` and the check of the broker's certificate had no
+  effect. This holds for all releases since 0.1.0. Use `ssl://`, `tls://`,
+  `mqtts://`, `mqtt+ssl://`, `tcps://` or `wss://` with the TLS port of the
+  broker; TrailSource does not rewrite the address. If you had such a
+  configuration, change the password of the broker login:
+  `docs/CONNECT_YOUR_SERVER.md`, "TLS was switched on, but the connection was
+  not encrypted". An address with one of the TLS schemes is encrypted as
+  before, also with `enabled: false`.
 
 ## 0.1.5 - 2026-12-17
 
