@@ -403,6 +403,22 @@ without TLS`. If you see that message after an update:
 Do not set `enabled: false` to get rid of the message, unless the connection
 is meant to be unencrypted.
 
+### Certificates are set, but `enabled: true` is missing
+
+`ca_cert`, `client_cert` and `client_key` do not switch TLS on, and
+TrailSource does not warn about it, 0.1.6 included. Check every
+configuration that has an `mqtt.tls` section without `enabled: true`:
+
+| `mqtt.broker` | Without `enabled: true` |
+|---|---|
+| `tcp://`, `mqtt://`, `ws://`, no scheme, not set | **Not encrypted.** The login and all records go over the network in clear; the certificates are ignored. |
+| `ssl://`, `tls://`, `mqtts://` | Encrypted, and the certificates are used. |
+| `mqtt+ssl://`, `tcps://`, `wss://` | Encrypted, but the certificates are ignored: the broker is checked against the CAs of the operating system, and no client certificate is sent. With a CA of your own the connection fails. |
+
+In the first case, set `enabled: true` and do the three steps above, the new
+password included. In the others, set `enabled: true` as well: from then on
+an address without TLS is refused.
+
 ## When it does not work
 
 | Symptom | Likely cause |
