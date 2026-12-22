@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog; versions follow Semantic Versioning.
 
-## 0.1.6
+## 0.1.6 - 2026-12-22
 
 ### Security
 
@@ -45,6 +45,9 @@ Keep a Changelog; versions follow Semantic Versioning.
   `docs/CONNECT_YOUR_SERVER.md`, "TLS was switched on, but the connection was
   not encrypted". An address with one of the TLS schemes is encrypted as
   before, also with `enabled: false`.
+  Certificates without `enabled: true` still do not switch TLS on: with
+  `tcp://` such a configuration connects in clear, as before and without a
+  warning. The same section says what to check.
 
 ## 0.1.5 - 2026-12-17
 
