@@ -53,17 +53,36 @@ func mayWrite(f *File, it Item, field string) bool {
 	return field == FieldAccessLevel || mayWrite(f, it, FieldAccessLevel)
 }
 
-// AccessProblems returns why it cannot be told whether write access was lost;
-// none means that a comparison of the access levels decides it. The caller
-// asks only when a lost write access matters. All of them are Incomplete.
-func AccessProblems(oldF, newF *File) []Problem {
+// Access is what two files leave open about lost write access.
+type Access struct {
+	// Problems says why it cannot be told; none means that the listed changes
+	// decide it. All of them are Incomplete.
+	Problems []Problem
+	// Unattributed counts the listed write_lost changes that may come from
+	// another user rather than from the server.
+	Unattributed int
+	// AssumesSameUser is set when no loss is seen, but only under the
+	// assumption that both logins were the same user.
+	AssumesSameUser bool
+}
+
+// anonymous is the one login that is the same user every time. Every other
+// login has a name, and a snapshot never records it.
+const anonymous = "anonymous"
+
+// WriteAccess looks for what the comparison of the access levels cannot tell.
+// AccessLevel is a statement about the server and always comparable.
+// UserAccessLevel is one about the user: a loss is only known to be the
+// server's when both sessions are known to be the same user. The caller asks
+// only when a lost write access matters.
+func WriteAccess(oldF, newF *File) Access {
 	oldItems, _ := split(oldF.Items)
 	newItems, _ := split(newF.Items)
 	oldByKey := make(map[string]Item, len(oldItems))
 	for _, it := range oldItems {
 		oldByKey[it.Key()] = it
 	}
-	var unread, unsure []string
+	var unread, userOnly []string
 	userWrote := false
 	for _, it := range newItems {
 		prev, both := oldByKey[it.Key()]
@@ -72,8 +91,8 @@ func AccessProblems(oldF, newF *File) []Problem {
 		}
 		userWrote = userWrote || mayWrite(oldF, prev, FieldUserAccessLevel)
 		for _, field := range []string{FieldAccessLevel, FieldUserAccessLevel} {
-			oldRead, newRead := readAccess(oldF, prev, field), readAccess(newF, it, field)
-			if oldRead && newRead {
+			newRead := readAccess(newF, it, field)
+			if readAccess(oldF, prev, field) && newRead {
 				continue
 			}
 			// Only where a loss is possible: the level may have allowed
@@ -83,46 +102,40 @@ func AccessProblems(oldF, newF *File) []Problem {
 				break
 			}
 		}
-		if userLostWrite(oldF, prev, newF, it) {
-			unsure = append(unsure, it.BrowsePath)
+		if lostWrite(oldF, prev, newF, it, FieldUserAccessLevel) && !lostWrite(oldF, prev, newF, it, FieldAccessLevel) {
+			userOnly = append(userOnly, it.BrowsePath)
 		}
 	}
-	var out []Problem
+	var out Access
 	a, b := oldF.Session, newF.Session
+	named := a != nil && b != nil
 	switch {
-	case a != nil && b != nil && a.Auth != b.Auth && userWrote:
-		out = append(out, Problem{Code: ProblemUserContext, Incomplete: true, Detail: fmt.Sprintf("the snapshots were taken with different logins (old %s, new %s), so it cannot be told whether a user lost write access; take both with the same login", a.Auth, b.Auth)})
-	case (a == nil || b == nil) && len(unsure) > 0:
-		out = append(out, Problem{Code: ProblemUserContext, Incomplete: true, Detail: "only the session lost write access, and at least one file does not say which kind of login it used, so the login may be the reason: " + some(unsure)})
+	case named && a.Auth == anonymous && b.Auth == anonymous:
+		// The same user: a loss is a loss.
+	case named && a.Auth != b.Auth && userWrote:
+		detail := fmt.Sprintf("the snapshots were taken with different logins (old %s, new %s), so it cannot be told whether a user lost write access; take both with the same login", a.Auth, b.Auth)
+		if len(userOnly) > 0 {
+			detail += "; only the session lost it on " + some(userOnly)
+		}
+		out.Problems = append(out.Problems, Problem{Code: ProblemUserContext, Incomplete: true, Detail: detail})
+		out.Unattributed = len(userOnly)
+	case len(userOnly) > 0:
+		out.Problems = append(out.Problems, Problem{Code: ProblemUserContext, Incomplete: true, Detail: "only the session lost write access, and the files do not record which user it was, so another user may be the reason; if both were the same user, --allow-incomplete counts it as lost: " + some(userOnly)})
+		out.Unattributed = len(userOnly)
+	default:
+		out.AssumesSameUser = userWrote
 	}
 	if len(unread) > 0 {
-		out = append(out, Problem{Code: ProblemAccessUnread, Incomplete: true, Detail: "the access rights could not be read, so it cannot be told whether write access was lost: " + some(unread)})
+		out.Problems = append(out.Problems, Problem{Code: ProblemAccessUnread, Incomplete: true, Detail: "the access rights could not be read, so it cannot be told whether write access was lost: " + some(unread)})
 	}
 	return out
 }
 
-// userLostWrite reports whether the session lost CurrentWrite on a variable
-// that the server still lets others write.
-func userLostWrite(oldF *File, prev Item, newF *File, it Item) bool {
-	return readAccess(oldF, prev, FieldUserAccessLevel) && readAccess(newF, it, FieldUserAccessLevel) &&
-		prev.UserAccessLevel&currentWrite != 0 && it.UserAccessLevel&currentWrite == 0 &&
-		mayWrite(newF, it, FieldAccessLevel)
-}
-
-// UserOnlyWriteLost counts the variables that the server still lets others
-// write and the session no longer.
-func UserOnlyWriteLost(oldF, newF *File) int {
-	oldByKey := make(map[string]Item, len(oldF.Items))
-	for _, it := range oldF.Items {
-		oldByKey[it.Key()] = it
-	}
-	n := 0
-	for _, it := range newF.Items {
-		if prev, both := oldByKey[it.Key()]; both && !isServerDiagnostics(it) && userLostWrite(oldF, prev, newF, it) {
-			n++
-		}
-	}
-	return n
+// lostWrite reports whether both files read this level and it no longer holds
+// CurrentWrite.
+func lostWrite(oldF *File, prev Item, newF *File, it Item, field string) bool {
+	return readAccess(oldF, prev, field) && readAccess(newF, it, field) &&
+		accessOf(prev, field)&currentWrite != 0 && accessOf(it, field)&currentWrite == 0
 }
 
 // some joins the first few names, so that a message stays readable.

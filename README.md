@@ -66,7 +66,7 @@ trailsource diff before.json after.json
 `browse` only reads. This short form opens an anonymous session without
 encryption; for Sign, SignAndEncrypt or a login, put the settings in a file
 and use `browse --config`. `diff` works offline and exits 0 for no change, 1
-for a change and 2 when the two files cannot be compared, with the reason.
+for a change and 2, with the reason, when the files do not allow an answer.
 [Compare two states of an OPC UA interface](docs/COMPARE_INTERFACES.md)
 covers secured servers, FAT and SAT, CI, and what a comparison cannot see.
 

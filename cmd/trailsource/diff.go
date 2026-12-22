@@ -36,6 +36,7 @@ type diffOutput struct {
 	Counts         map[string]int           `json:"counts,omitempty"`
 	FailOn         []string                 `json:"fail_on"`
 	Failed         []string                 `json:"failed"`
+	Undecided      []string                 `json:"undecided,omitempty"` // kinds in FailOn that Problems leave open
 	Notes          []string                 `json:"notes,omitempty"`
 }
 
@@ -58,7 +59,8 @@ matched by NodeId with the namespace URI, so a reordered or renumbered
 server is no change.
 
 Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
-2 usage error, unreadable file or files that cannot be compared
+2 usage error, unreadable file, files that cannot be compared, or no such
+change found but undecided whether a user lost write access
 (unlike verify, which exits 1 for an unreadable file).`)
 		fs.PrintDefaults()
 	}
@@ -89,15 +91,7 @@ Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 	}
 	oldF, newF := loaded[0], loaded[1]
 	out := diffOutput{OldFingerprint: oldF.Fingerprint, NewFingerprint: newF.Fingerprint, FailOn: kinds, Failed: []string{}}
-	problems := snapshotfile.Comparable(oldF, newF, *allowIncomplete)
-	var access []snapshotfile.Problem
-	if slices.Contains(kinds, snapshotfile.KindWriteLost) {
-		access = snapshotfile.AccessProblems(oldF, newF)
-	}
-	if !*allowIncomplete {
-		problems = append(problems, access...)
-	}
-	if len(problems) > 0 {
+	if problems := snapshotfile.Comparable(oldF, newF, *allowIncomplete); len(problems) > 0 {
 		out.Problems = problems
 		if *asJSON {
 			writeJSON(stdout, out)
@@ -109,8 +103,23 @@ Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 	}
 	out.Comparable = true
 	out.Notes = notes(oldF, newF, *allowIncomplete)
-	for _, p := range access {
-		out.Notes = append(out.Notes, "compared despite: "+p.Detail)
+	// What stays open about lost write access does not hide the comparison: a
+	// change that is certain still counts, and only without one is it exit 2.
+	var access snapshotfile.Access
+	if slices.Contains(kinds, snapshotfile.KindWriteLost) {
+		access = snapshotfile.WriteAccess(oldF, newF)
+	}
+	switch {
+	case len(access.Problems) > 0 && *allowIncomplete:
+		for _, p := range access.Problems {
+			out.Notes = append(out.Notes, "compared despite: "+p.Detail)
+		}
+		access = snapshotfile.Access{}
+	case len(access.Problems) > 0:
+		out.Problems, out.Undecided = access.Problems, []string{snapshotfile.KindWriteLost}
+	}
+	if access.AssumesSameUser {
+		out.Notes = append(out.Notes, "the files do not record the user name; that no user lost write access holds only if both logins were the same user")
 	}
 	res := snapshotfile.Compare(oldF, newF)
 	if res.AccessUnread > 0 {
@@ -118,11 +127,6 @@ Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 	}
 	if res.WriteGained > 0 {
 		out.Notes = append(out.Notes, fmt.Sprintf("%d variable(s) can now be written that could not be written before", res.WriteGained))
-	}
-	if a, b := oldF.Session, newF.Session; a != nil && b != nil && a.Auth == b.Auth && a.Auth != "anonymous" {
-		if n := snapshotfile.UserOnlyWriteLost(oldF, newF); n > 0 {
-			out.Notes = append(out.Notes, fmt.Sprintf("on %d variable(s) only the session lost write access; the files do not record the user name, so check that both snapshots used the same user", n))
-		}
 	}
 	if res.ShapeOneSided > 0 && !oldF.FromState && !newF.FromState {
 		out.Notes = append(out.Notes, fmt.Sprintf("the array form of %d node(s) was read in only one file; shape changes of those nodes are not compared", res.ShapeOneSided))
@@ -151,7 +155,11 @@ Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 		out.ReasonCode = status.Inventory(false, len(d.Added), len(d.Removed), len(changedNodes))
 	}
 	for _, k := range kinds {
-		if out.Counts[k] > 0 {
+		n := out.Counts[k]
+		if k == snapshotfile.KindWriteLost {
+			n -= access.Unattributed
+		}
+		if n > 0 {
 			out.Failed = append(out.Failed, k)
 		}
 	}
@@ -160,8 +168,11 @@ Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 	} else {
 		printDiff(stdout, out, files)
 	}
-	if len(out.Failed) > 0 {
+	switch {
+	case len(out.Failed) > 0:
 		return 1
+	case len(out.Undecided) > 0:
+		return 2
 	}
 	return 0
 }
@@ -232,9 +243,18 @@ func printDiff(w io.Writer, out diffOutput, files []string) {
 	for _, n := range out.Notes {
 		fmt.Fprintf(w, "note %s\n", safe(n))
 	}
+	defer func() {
+		for _, p := range out.Problems {
+			fmt.Fprintf(w, "undecided (%s): %s\n", p.Code, safe(p.Detail))
+		}
+	}()
 	d := out.Diff
 	if d.Empty() && len(out.Namespaces.Added) == 0 && len(out.Namespaces.Removed) == 0 {
-		fmt.Fprintln(w, "\nno change")
+		if len(out.Undecided) > 0 {
+			fmt.Fprintln(w, "\nno change found")
+		} else {
+			fmt.Fprintln(w, "\nno change")
+		}
 		return
 	}
 	fmt.Fprintln(w)

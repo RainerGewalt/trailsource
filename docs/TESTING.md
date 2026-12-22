@@ -195,10 +195,13 @@ Recorded controls:
   fails. Each file was restored and compared afterwards.
 - Write access in `diff`: with a lost CurrentWrite counted as `access`,
   `TestDiffFixtures` and `TestKindOfAccessChanges` fail; with an unread
-  level taken as read, `TestDiffRefusesIncomparableFiles` fails on
+  level taken as read, `TestDiffLeavesUserRightsUndecided` fails on
   `access_unread`, and with it not named by the browse,
-  `TestUnreadAccessLevelsAreNamed` fails; with other logins accepted,
-  `TestDiffRefusesIncomparableFiles` fails on `user_context`.
+  `TestUnreadAccessLevelsAreNamed` fails; with two logins by user name taken
+  for the same user, or another kind of login accepted, it fails on
+  `user_context`; with the undecided loss counted as certain, or exit 2
+  given before a certain change, `TestDiffFixtures` or
+  `TestDiffLeavesUserRightsUndecided` fails.
 
 ## Commands
 

@@ -20,11 +20,12 @@ Keep a Changelog; versions follow Semantic Versioning.
   different skipped lists. The server's diagnostics object
   (`Server.ServerDiagnostics`), which holds nodes per connected client, is
   not compared. A note names sessions that differ in login or security.
-  Lost write access (`write_lost`) fails by default, whether the server or
-  only the session lost it. `diff` exits 2 when that cannot be told: another
-  kind of login (`user_context`) or rights the server did not return
-  (`access_unread`, recorded per variable). A new right to write is listed
-  with a note.
+  Lost write access (`write_lost`) fails by default when the server took it
+  from the variable, or from an anonymous session. With a login by user name
+  it is `undecided` whether another user is the reason, since no file records
+  the name, and likewise when the server did not return the rights
+  (`access_unread`, recorded per variable): exit 2 unless a certain change
+  makes it 1. A new right to write is listed with a note.
   State files of `run` are accepted as input.
 - `trailsource browse <opc.tcp://...> --snapshot-out <file>` takes a
   snapshot without a configuration file: an anonymous session without

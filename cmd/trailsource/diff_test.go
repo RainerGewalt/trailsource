@@ -134,6 +134,8 @@ func fixtures() map[string]any {
 		return f
 	}
 	out["access-user.json"] = fixtureFile(withAccess(3, 1)...)
+	out["access-login-lost.json"] = asUser(fixtureFile(withAccess(1, 1)...))
+	out["access-login-removed.json"] = asUser(fixtureFile(withAccess(3, 1)[1:]...))
 	out["access-login.json"] = asUser(fixtureFile(withAccess(3, 3)...))
 	out["access-login-user.json"] = asUser(fixtureFile(withAccess(3, 1)...))
 	unread := fixtureFile(withAccess(0, 0)...)
@@ -314,9 +316,20 @@ func TestDiffFixtures(t *testing.T) {
 		{name: "write access lost by the session", args: []string{"access.json", "access-user.json"}, code: 1, fields: []string{"user_access_level"}},
 		{name: "write access lost, not asked", args: []string{"--fail-on", "added,removed", "access.json", "base.json"}, code: 0, fields: []string{"access_level", "user_access_level"}},
 		{name: "access includes write_lost", args: []string{"--fail-on", "access", "access.json", "base.json"}, code: 1},
-		{name: "same kind of login", args: []string{"access-login.json", "access-login-user.json"}, code: 1, check: func(t *testing.T, out diffOutput) {
-			if !strings.Contains(strings.Join(out.Notes, " "), "do not record the user name") {
+		// what the server allows in general does not depend on the user
+		{name: "other login, server lost write access", args: []string{"access.json", "access-login-lost.json"}, code: 1, fields: []string{"access_level", "user_access_level"}},
+		{name: "same kind of login, server lost write access", args: []string{"access-login.json", "access-login-lost.json"}, code: 1},
+		// the same kind of login may still be another user: no loss seen is
+		// an assumption and says so
+		{name: "same kind of login, nothing lost", args: []string{"access-login.json", "access-login.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+			if !strings.Contains(strings.Join(out.Notes, " "), "only if both logins were the same user") {
 				t.Errorf("want a note on the user: %v", out.Notes)
+			}
+		}},
+		// an open question does not hide a certain change
+		{name: "removed node and unclear user", args: []string{"access-login.json", "access-login-removed.json"}, code: 1, reason: "source.node_removed", check: func(t *testing.T, out diffOutput) {
+			if strings.Join(out.Failed, ",") != "removed" || strings.Join(out.Undecided, ",") != "write_lost" || len(out.Problems) != 1 {
+				t.Errorf("want removed failed and write_lost undecided: %+v", out)
 			}
 		}},
 		{name: "other login, rights not asked", args: []string{"--fail-on", "added,removed", "access.json", "access-login.json"}, code: 0},
@@ -406,6 +419,43 @@ func TestDiffFixtures(t *testing.T) {
 	}
 }
 
+// When only the rights of a user are in question and it is not known to be the
+// same user, or the rights could not be read, diff lists what it found and
+// exits 2: neither "lost" nor "nothing lost" is known. --allow-incomplete
+// takes the files at their word.
+func TestDiffLeavesUserRightsUndecided(t *testing.T) {
+	for _, c := range []struct {
+		old, new, problem string
+		changes, allowed  int // listed changes; exit code with --allow-incomplete
+	}{
+		{"access-login.json", "access-login-user.json", snapshotfile.ProblemUserContext, 1, 1}, // both by user name
+		{"access.json", "access-login.json", snapshotfile.ProblemUserContext, 0, 0},            // another kind of login
+		{"access.json", "access-login-user.json", snapshotfile.ProblemUserContext, 1, 1},
+		{"state-writable.json", "access-user.json", snapshotfile.ProblemUserContext, 1, 1}, // login not named
+		{"access.json", "access-unread.json", snapshotfile.ProblemAccessUnread, 0, 0},
+		{"access-unread.json", "access-unread.json", snapshotfile.ProblemAccessUnread, 0, 0},
+	} {
+		t.Run(c.old+" "+c.new, func(t *testing.T) {
+			out, code := diffJSON(t, c.old, c.new)
+			if code != 2 || !out.Comparable || len(out.Failed) != 0 || strings.Join(out.Undecided, ",") != "write_lost" ||
+				len(out.Problems) != 1 || out.Problems[0].Code != c.problem {
+				t.Fatalf("exit %d, want 2 and undecided by %s: %+v", code, c.problem, out)
+			}
+			if out.Diff == nil || len(out.Diff.Changed) != c.changes {
+				t.Errorf("want %d listed change(s): %+v", c.changes, out.Diff)
+			}
+			text, _, code := diffRun(t, c.old, c.new)
+			if code != 2 || !strings.Contains(text, "undecided ("+c.problem+")") || strings.Contains(text, "fails on") || strings.Contains(text, "no change\n") {
+				t.Errorf("exit %d, text output:\n%s", code, text)
+			}
+			out, code = diffJSON(t, "--allow-incomplete", c.old, c.new)
+			if code != c.allowed || len(out.Undecided) != 0 || !strings.Contains(strings.Join(out.Notes, " "), "compared despite") {
+				t.Errorf("--allow-incomplete: exit %d, want %d and a note: %+v", code, c.allowed, out)
+			}
+		})
+	}
+}
+
 // (2) The removed node is named; (3) the change names the field.
 func TestDiffNamesTheNodes(t *testing.T) {
 	out, _ := diffJSON(t, "base.json", "removed.json")
@@ -461,10 +511,6 @@ func TestDiffRefusesIncomparableFiles(t *testing.T) {
 		{"base.json", "depth-3.json", snapshotfile.ProblemBrowseDepth, true},
 		{"depth-3.json", "base.json", snapshotfile.ProblemBrowseDepth, true},
 		{"base.json", "depth-16-unknown.json", snapshotfile.ProblemBrowseDepth, true},
-		{"access.json", "access-login.json", snapshotfile.ProblemUserContext, true},
-		{"state-writable.json", "access-user.json", snapshotfile.ProblemUserContext, true},
-		{"access.json", "access-unread.json", snapshotfile.ProblemAccessUnread, true},
-		{"access-unread.json", "access-unread.json", snapshotfile.ProblemAccessUnread, true},
 		{"base.json", "tampered.json", snapshotfile.ProblemFingerprint, false},
 		{"base.json", "duplicate.json", snapshotfile.ProblemDuplicate, false},
 	}

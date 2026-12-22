@@ -260,8 +260,8 @@ fingerprints, `reason_code` (the inventory reason codes, removed before
 changed before added; `source.node_changed` also for a diff of access
 levels or descriptions only, for which `run` writes no record because the
 fingerprint is the same), `namespaces` (`added`/`removed`
-URIs used by the items of only one file), `counts`, `fail_on`, `failed` and
-`notes`.
+URIs used by the items of only one file), `counts`, `fail_on`, `failed`,
+`undecided`, `problems` and `notes`.
 
 **Comparability.** `diff` exits 2 and names the cause when the files
 cannot be compared: another `snapshot_version` or `fingerprint_version`,
@@ -275,14 +275,24 @@ Keep baselines under version control. When the array form of a node was
 read in only one of the files, that node's shape is not compared and a note
 says how many nodes that concerns. Equal `skipped` lists are comparable and
 are named in a note, and so are a reached `max_depth` and two sessions with
-another kind of login or security. While `write_lost` is in `--fail-on`,
-`diff` also exits 2 when it cannot tell whether write access was lost: the
-sessions used another kind of login and the old one could write a variable
-of both files, or a file does not name its login (a state file of `run`) and
-only the session lost the right (`user_context`); or the server did not
-return an access level that may have held CurrentWrite (`access_unread`).
-`--allow-incomplete` lifts `truncated`, `browse_depth`, different `skipped`
-lists and these two; the lifted causes stay in the notes. Usage
+another kind of login or security. `--allow-incomplete` lifts only
+`truncated`, `browse_depth`, different `skipped` lists and the two causes
+below; the lifted causes stay in the notes.
+
+**Undecided.** `access_level` is a statement about the server,
+`user_access_level` one about the user of the session, whose name no file
+records. While `write_lost` is in `--fail-on`, `diff` therefore leaves it
+open whether a user lost write access when
+
+- the sessions used another kind of login and the old one could write a
+  variable of both files, or only the session lost the right and the two
+  sessions are not both anonymous (`user_context`);
+- the server did not return an access level that may have held CurrentWrite
+  (`access_unread`).
+
+The files are still compared (`comparable` is true): `problems` names the
+cause and `undecided` the kind. A change that is certain makes the exit code
+1, a lost `access_level` among them; without one it is 2. Usage
 errors and unreadable files are exit 2 too; `verify` exits 1 for those.
 
 **Server diagnostics.** Everything below `Server.ServerDiagnostics` is in

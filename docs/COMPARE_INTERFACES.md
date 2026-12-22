@@ -46,13 +46,23 @@ tools.
 
 The server states two rights for every variable: `access_level` is what it
 allows in general, `user_access_level` what it allowed this session. `diff`
-reports both, so a changed variable and a changed user can be told apart.
+reports both and treats them differently:
+
+| What lost the right to write | Result |
+|---|---|
+| the variable (`access_level`) | exit 1, whoever logged in |
+| only the session, both snapshots anonymous | exit 1 |
+| only the session, any login by user name | `undecided`, exit 2: a snapshot does not record the user name, so it may have been another user |
+
+An `undecided` line never hides a change that is certain: a removed variable
+still gives exit 1. If you know that both snapshots used the same user,
+`--allow-incomplete` counts the loss.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | no change of the kinds in `--fail-on` |
 | 1 | such a change |
-| 2 | the files cannot be compared, or a usage error; the message says why |
+| 2 | the files cannot be compared, no change was found but a user's right to write is `undecided`, or a usage error; the message says why |
 
 ## Your own server
 
@@ -130,13 +140,18 @@ compares anyway and names the reason in a `note` line.
 | `browse_depth` | different `--max-depth`, and one browse reached its limit | take both with the same, larger depth |
 | `truncated` | a browse stopped at `--max-nodes` | raise it, or name a `--root` |
 | `skipped_differs` | one browse could not read some nodes, for lack of rights or because a read failed | same login; try again |
-| `user_context` | the snapshots were taken with different kinds of login and the first one could write something, so a lost right may only be the other user's | same login for both |
-| `access_unread` | the server did not return the rights of a variable that may have been writable | try again; an account that may read them |
-
-The last two apply only while `write_lost` is in `--fail-on`.
 
 Different roots, an edited or damaged file and another file version are
 always refused.
+
+Two causes leave only the right to write open. The comparison is printed
+with an `undecided` line, and the exit code is 2 unless a certain change
+makes it 1. Both apply only while `write_lost` is in `--fail-on`.
+
+| Reason | Cause | Remedy |
+|---|---|---|
+| `user_context` | the logins differ in kind and the first one could write something; or only the session lost the right and it is not known to be the same user | same login for both; `--allow-incomplete` if it was the same user |
+| `access_unread` | the server did not return the rights of a variable that may have been writable | try again; an account that may read them |
 
 ## What a comparison does not show
 
@@ -150,9 +165,8 @@ always refused.
   compares and says so in a note.
 - **What the server hides.** With another login a server may show other
   nodes. A note says when the two sessions differ in login kind or security.
-  The user name is not recorded: two snapshots of different users look like
-  the same login, and a note asks you to check when only the session lost
-  the right to write.
+  The user name is not recorded, so two different users look like the same
+  login; a note says so when the first one could write something.
 - **Connected clients.** The server's diagnostics (`Server.ServerDiagnostics`)
   list the sessions of the moment and are left out.
 
