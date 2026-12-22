@@ -227,7 +227,7 @@ records, state files or the fingerprint: `run` neither reads nor writes it.
 | `browse_limits` | `max_depth` and `max_nodes` of the browse. |
 | `session` | How the session was secured: auth kind, policy, mode. Never a user name, password, certificate, key or path, and nothing about the machine that ran the browse. |
 | `skipped` | Sorted browse paths of nodes this browse could not fully see: variables the session was not allowed to read, or some of whose attributes it was not allowed to read (`BadUserAccessDenied`, `BadNotReadable`, `BadSecurityModeInsufficient`; such a variable is still in `items`, as `run` records it), variables whose read or whose data type failed with another error, and nodes whose references could not be browsed, whatever the reason, so their subtree is missing. A browse root is listed by its NodeId in URI form. Nodes that disappeared during the browse are not listed. |
-| `items` | The inventory items (as in `payload.nodes`), each with `value_rank` (`-1` scalar, `0` one or more dimensions, `n` exactly n dimensions) and `array_dimensions`. A missing member means "not read"; `0`, `-1` and `[]` are values and are always written. `access_unread` lists the access members the server did not return; they hold `0`, which says nothing about the rights. |
+| `items` | The inventory items (as in `payload.nodes`), each with `value_rank` (`-1` scalar, `0` one or more dimensions, `n` exactly n dimensions) and `array_dimensions`. A missing member means "not read"; `0`, `-1` and `[]` are values and are always written. `access_unread` lists the access members the server did not return; they hold `0`, which says nothing about the rights. `shape_unread` lists the array members the server failed to return or returned with an implausible value; an `array_dimensions` that is missing and not listed there is an attribute the server does not have. |
 
 A state file of `run` (`state/<source_id>.inventory.json`) is accepted as
 input as well. It has no array form, so `value_rank` and `array_dimensions`
@@ -291,10 +291,11 @@ open whether a user lost write access when
 
 With `access` in `--fail-on` the same holds for every right: any unread level,
 and any change that only the session's level shows, leave `access` open. While
-`shape` is in `--fail-on`, a missing `value_rank`, or a stated size in
-`array_dimensions` that the other file could not read, leaves `shape` open
-(`shape_unread`). `ArrayDimensions` is an optional attribute: missing in both
-files, it is no failed read. A state file of `run` has no array form at all
+`shape` is in `--fail-on`, these leave `shape` open (`shape_unread`): a missing
+`value_rank`; a failed read of `array_dimensions`, unless the variable is a
+single value in both files; a size that only one of the files states.
+`ArrayDimensions` is an optional attribute: a server that does not have it
+gives no reason to doubt. A state file of `run` has no array form at all
 and says so in a note instead.
 
 The files are still compared (`comparable` is true): `problems` names the

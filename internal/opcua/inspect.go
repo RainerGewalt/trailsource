@@ -50,6 +50,7 @@ type Shape struct {
 	ValueRank       *int32
 	ArrayDimensions *[]uint32
 	AccessUnread    []string // access attributes the server did not return
+	ShapeUnread     []string // array attributes the server failed to return
 }
 
 // ConnectError says that no session was opened, as opposed to a browse that
@@ -73,7 +74,7 @@ type InspectOptions struct {
 func (in *Inspection) SnapshotFile(sourceID string, takenAt time.Time) *snapshotfile.File {
 	s := in.SessionSummary()
 	depthLimited := in.DepthLimited
-	endpoint := withoutUserInfo(in.Endpoint)
+	endpoint := WithoutUserInfo(in.Endpoint)
 	f := &snapshotfile.File{
 		SnapshotVersion: snapshotfile.Version, SourceID: sourceID, Endpoint: endpoint, BrowseRoots: in.BrowseRoots,
 		FingerprintVersion: inventory.FingerprintVersion, TakenAt: evidence.FormatTime(takenAt), Fingerprint: in.Fingerprint,
@@ -83,14 +84,14 @@ func (in *Inspection) SnapshotFile(sourceID string, takenAt time.Time) *snapshot
 	}
 	for _, it := range in.Items {
 		sh := in.Shape[it.NodeID]
-		f.Items = append(f.Items, snapshotfile.Item{Item: it, ValueRank: sh.ValueRank, ArrayDimensions: sh.ArrayDimensions, AccessUnread: sh.AccessUnread})
+		f.Items = append(f.Items, snapshotfile.Item{Item: it, ValueRank: sh.ValueRank, ArrayDimensions: sh.ArrayDimensions, AccessUnread: sh.AccessUnread, ShapeUnread: sh.ShapeUnread})
 	}
 	return f
 }
 
-// withoutUserInfo returns an endpoint URL without a user name and password. A
+// WithoutUserInfo returns an endpoint URL without a user name and password. A
 // URL that cannot be read is left out as a whole, since it may hold them.
-func withoutUserInfo(endpoint string) string {
+func WithoutUserInfo(endpoint string) string {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return ""
@@ -162,7 +163,7 @@ func inspection(cfg *config.Config, info sessionInfo, namespaces []string, res B
 		in.Skipped = res.Skipped
 		in.Shape = make(map[string]Shape, len(res.Nodes))
 		for _, n := range res.Nodes {
-			in.Shape[n.Item.NodeID] = Shape{ValueRank: n.ValueRank, ArrayDimensions: n.ArrayDimensions, AccessUnread: n.AccessUnread}
+			in.Shape[n.Item.NodeID] = Shape{ValueRank: n.ValueRank, ArrayDimensions: n.ArrayDimensions, AccessUnread: n.AccessUnread, ShapeUnread: n.ShapeUnread}
 		}
 	}
 	return in

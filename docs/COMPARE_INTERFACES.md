@@ -145,8 +145,9 @@ Different roots, a damaged file and another file version are
 always refused. So are the same roots in another order when a node lies below
 more than one of them: it is listed below the first.
 
-The check for an edited file covers names, paths and data types. An edited
-access right or array form passes it, so keep baselines under version control.
+The checksum covers the NodeId, the path in URI form, the node class and the
+data type of every variable. Other edits, for example of an access right, pass
+it, so keep baselines under version control.
 
 Three causes leave one question open. The comparison is printed with an
 `undecided` line, and the exit code is 2 unless a certain change makes it 1.
@@ -158,7 +159,7 @@ two concern every right, not only the one to write.
 |---|---|---|
 | `user_context` | the logins differ in kind and the first one could write something; or only the session lost the right and it is not known to be the same user | same login for both; `--allow-incomplete` if it was the same user |
 | `access_unread` | the server did not return the rights of a variable that may have been writable | try again; an account that may read them |
-| `shape_unread` | the server did not return the array form of a variable, or its size in only one of the files | try again; `--fail-on` without `shape` if the server never returns it |
+| `shape_unread` | the server failed to return the array form or the array size of a variable | try again; `--fail-on` without `shape` if the server never returns it |
 
 ## What a comparison does not show
 

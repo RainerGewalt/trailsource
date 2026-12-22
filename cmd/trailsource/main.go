@@ -443,6 +443,10 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 		}
 		return 1
 	}
+	endpoint := opcua.WithoutUserInfo(cfg.Source.Endpoint)
+	if endpoint != cfg.Source.Endpoint && *snapshotOut+*mappingOut != "" {
+		fmt.Fprintln(os.Stderr, "browse: source.endpoint holds a user name or password; it is left out of the written files (a login belongs into source.auth, source.username and source.password)")
+	}
 	if *snapshotOut != "" {
 		snap := ins.SnapshotFile(cfg.Source.ID, time.Now())
 		write := snapshotfile.Write
@@ -454,9 +458,6 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 			return 1
 		}
 		fmt.Fprintf(os.Stderr, "browse: wrote snapshot with %d variables to %s\n", len(snap.Items), *snapshotOut)
-		if snap.Endpoint != ins.Endpoint {
-			fmt.Fprintln(os.Stderr, "browse: source.endpoint holds a user name or password; it is left out of the snapshot file (a login belongs into source.auth, source.username and source.password)")
-		}
 		if ins.Truncated {
 			fmt.Fprintf(os.Stderr, "browse: the snapshot is truncated at max_nodes=%d; diff refuses it without --allow-incomplete (raise %s or browse a smaller part)\n", cfg.Source.MaxNodes, raiseNodes)
 		}
@@ -471,7 +472,7 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 		}
 	}
 	if *mappingOut != "" {
-		raw, err := mapping.Skeleton(ins.Items, cfg.Source.Endpoint, evidence.FormatTime(time.Now()))
+		raw, err := mapping.Skeleton(ins.Items, endpoint, evidence.FormatTime(time.Now()))
 		if err == nil {
 			err = writeMapping(*mappingOut, raw, *force)
 		}
@@ -482,9 +483,7 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 		fmt.Fprintf(os.Stderr, "browse: wrote mapping skeleton with %d rules to %s\n", len(ins.Items), *mappingOut)
 	}
 	if *asJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(ins)
+		writeJSON(os.Stdout, ins)
 		return 0
 	}
 	fmt.Printf("endpoint     %s\n", ins.Endpoint)

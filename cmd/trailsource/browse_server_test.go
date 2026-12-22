@@ -45,14 +45,20 @@ func (p *plantSpace) Attribute(n *ua.NodeID, a ua.AttributeID) *ua.DataValue {
 	case ua.AttributeIDDataType:
 		return value(ua.NewNumericNodeID(0, id.Double))
 	case ua.AttributeIDValueRank:
+		if n.StringID() == "Zones" {
+			return value(int32(1))
+		}
 		return value(int32(-1))
 	case ua.AttributeIDArrayDimensions:
+		if n.StringID() == "Zones" {
+			return value([]uint32{4})
+		}
 		return value([]uint32{})
 	}
 	return p.NodeNameSpace.Attribute(n, a)
 }
 
-// startPlant starts an OPC UA server on a free local port: the variable Plant
+// startPlant (extra "Zones": an array of four values) starts an OPC UA server on a free local port: the variable Plant
 // below Objects, with the variables Pressure, Temp and the extra ones below it.
 func startPlant(t *testing.T, uri string, status map[string]ua.StatusCode, extra ...string) string {
 	t.Helper()
@@ -167,6 +173,31 @@ func TestFailedReadsAreNeitherChangeNorAllClear(t *testing.T) {
 	}
 }
 
+// The size of an array is optional, so a server without the attribute is no
+// reason to doubt. One that has it and fails to return it is, also when it
+// fails both times.
+func TestFailedReadOfAnArraySize(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status map[string]ua.StatusCode
+		code   int
+	}{
+		{"read", nil, 0},
+		{"failed", map[string]ua.StatusCode{"Zones/ArrayDimensions": ua.StatusBadInternalError}, 2},
+		{"attribute not there", map[string]ua.StatusCode{"Zones/ArrayDimensions": ua.StatusBadAttributeIDInvalid}, 0},
+		{"failed for a single value", map[string]ua.StatusCode{"Temp/ArrayDimensions": ua.StatusBadInternalError}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			addr := startPlant(t, serverURI, c.status, "Zones")
+			a, _, _ := snapshotOf(t, addr, "--root", plantRoot)
+			b, _, _ := snapshotOf(t, addr, "--root", plantRoot)
+			if out, stderr, code := runDiffFiles(a, b); code != c.code || (code == 2) != strings.Contains(out, "undecided (shape_unread)") {
+				t.Errorf("exit %d, want %d:\n%s%s", code, c.code, out, stderr)
+			}
+		})
+	}
+}
+
 // A node below two browse roots is listed below the first. The same roots in
 // another order are no change of the server.
 func TestNestedRootsInAnotherOrderAreRefused(t *testing.T) {
@@ -183,23 +214,30 @@ func TestNestedRootsInAnotherOrderAreRefused(t *testing.T) {
 	}
 }
 
-// A password in the endpoint of a configuration does not reach the file.
-func TestSnapshotLeavesOutCredentialsOfTheEndpoint(t *testing.T) {
+// A password in the endpoint of a configuration does not reach the files that
+// browse writes.
+func TestBrowseLeavesOutCredentialsOfTheEndpoint(t *testing.T) {
 	addr := startPlant(t, serverURI, nil)
 	cfg := filepath.Join(t.TempDir(), "c.yaml")
 	endpoint := strings.Replace(addr, "opc.tcp://", "opc.tcp://plant-reader:geheim@", 1)
 	if err := os.WriteFile(cfg, []byte(strings.Replace(cliConfig, "opc.tcp://127.0.0.1:1/unreachable", endpoint, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	path, f, output := snapshotOf(t, "--config", cfg)
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	mapping := filepath.Join(t.TempDir(), "m.yaml")
+	path, f, output := snapshotOf(t, "--config", cfg, "--mapping-out", mapping)
+	if f.Endpoint != addr {
+		t.Errorf("endpoint %q in the snapshot", f.Endpoint)
 	}
-	if strings.Contains(string(raw), "geheim") || strings.Contains(string(raw), "plant-reader") || f.Endpoint != addr {
-		t.Errorf("endpoint %q in the file", f.Endpoint)
+	for _, name := range []string{path, mapping} {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "geheim") || strings.Contains(string(raw), "plant-reader") || !strings.Contains(string(raw), addr) {
+			t.Errorf("%s holds the login or lacks the address", filepath.Base(name))
+		}
 	}
-	if !strings.Contains(output, "left out of the snapshot file") {
+	if !strings.Contains(output, "left out of the written files") {
 		t.Errorf("no word about it:\n%s", output)
 	}
 }

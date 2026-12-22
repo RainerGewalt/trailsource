@@ -46,7 +46,8 @@ Keep a Changelog; versions follow Semantic Versioning.
   snapshot file as well as an existing mapping file; a replaced
   snapshot file keeps its permissions, and a link or device is not replaced.
   A user name or password
-  in `source.endpoint` is left out of the file. `run`, its records,
+  in `source.endpoint` is left out of the file, and of the file that
+  `--mapping-out` writes. `run`, its records,
   its state files and the fingerprint are unchanged; its browse sends the
   same requests as before.
 - `configs/browse-minimal.yaml`: the four values `browse --config` needs.

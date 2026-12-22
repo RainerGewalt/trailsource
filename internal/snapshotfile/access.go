@@ -191,9 +191,15 @@ func userChange(oldF *File, prev Item, newF *File, it Item) string {
 
 // shapeUnknown reports whether a changed array form could go unseen. ValueRank
 // is mandatory for a variable. ArrayDimensions is optional: when a server does
-// not have it, that is no failed read, unless the other file states a size.
+// not have it, that is no failed read, unless the other file states a size. A
+// failed read of it matters for everything but a single value.
 func shapeUnknown(prev, it Item) bool {
 	if prev.ValueRank == nil || it.ValueRank == nil {
+		return true
+	}
+	const scalar = -1
+	failed := slices.Contains(prev.ShapeUnread, FieldArrayDimensions) || slices.Contains(it.ShapeUnread, FieldArrayDimensions)
+	if failed && (*prev.ValueRank != scalar || *it.ValueRank != scalar) {
 		return true
 	}
 	stated := func(d *[]uint32) bool { return d != nil && len(*d) > 0 }

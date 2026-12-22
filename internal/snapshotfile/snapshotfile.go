@@ -77,12 +77,22 @@ type Item struct {
 	// AccessUnread names the access members the server did not return; they
 	// hold 0, which is no statement about the rights.
 	AccessUnread []string `json:"access_unread,omitempty"`
+	// ShapeUnread names the array members the server has but failed to return,
+	// or returned with an implausible value. A missing array_dimensions that is
+	// not named here means that the server does not have the attribute.
+	ShapeUnread []string `json:"shape_unread,omitempty"`
 }
 
 // The access members of an item, as Change.Field and AccessUnread name them.
 const (
 	FieldAccessLevel     = "access_level"      // what the server allows in general
 	FieldUserAccessLevel = "user_access_level" // what it allowed this session
+)
+
+// The array members of an item, as Change.Field and ShapeUnread name them.
+const (
+	FieldValueRank       = "value_rank"
+	FieldArrayDimensions = "array_dimensions"
 )
 
 // InventoryItems returns the plain inventory items.
@@ -404,7 +414,7 @@ const (
 // Kind returns the kind of a changed field.
 func Kind(c inventory.Change) string {
 	switch c.Field {
-	case "value_rank", "array_dimensions":
+	case FieldValueRank, FieldArrayDimensions:
 		return KindShape
 	case FieldAccessLevel, FieldUserAccessLevel:
 		if before, after := writes(c); before && !after {
@@ -473,14 +483,14 @@ func Compare(oldF, newF *File) Result {
 		if prev.Description != it.Description {
 			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: "description", Old: prev.Description, New: it.Description})
 		}
-		if prev.ValueRank == nil || it.ValueRank == nil || (prev.ArrayDimensions == nil) != (it.ArrayDimensions == nil) {
+		if shapeUnknown(prev, it) || (prev.ArrayDimensions == nil) != (it.ArrayDimensions == nil) {
 			shapeUnread++
 		}
 		if prev.ValueRank != nil && it.ValueRank != nil && *prev.ValueRank != *it.ValueRank {
-			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: "value_rank", Old: fmt.Sprint(*prev.ValueRank), New: fmt.Sprint(*it.ValueRank)})
+			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: FieldValueRank, Old: fmt.Sprint(*prev.ValueRank), New: fmt.Sprint(*it.ValueRank)})
 		}
 		if prev.ArrayDimensions != nil && it.ArrayDimensions != nil && !reflect.DeepEqual(*prev.ArrayDimensions, *it.ArrayDimensions) {
-			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: "array_dimensions", Old: dims(*prev.ArrayDimensions), New: dims(*it.ArrayDimensions)})
+			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: FieldArrayDimensions, Old: dims(*prev.ArrayDimensions), New: dims(*it.ArrayDimensions)})
 		}
 	}
 	kept, gained := d.Changed[:0], map[string]bool{}

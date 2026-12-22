@@ -32,3 +32,18 @@ func TestSomeShortensLongLists(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// The diagnostics are left out also when the Server object itself is the root.
+func TestServerDiagnosticsAreRecognised(t *testing.T) {
+	const ua = "/{http://opcfoundation.org/UA/}"
+	for path, want := range map[string]bool{
+		"i=85" + ua + "Server" + ua + "ServerDiagnostics" + ua + "EnabledFlag": true,
+		"i=2253" + ua + "ServerDiagnostics" + ua + "EnabledFlag":               true,
+		"i=2253" + ua + "ServerStatus" + ua + "State":                          false,
+		"i=85/{urn:plant}Server/{urn:plant}ServerDiagnostics/{urn:plant}On":    false,
+	} {
+		if got := isServerDiagnostics(Item{Item: inventory.Item{NormalizedPath: path}}); got != want {
+			t.Errorf("%s: %t, want %t", path, got, want)
+		}
+	}
+}

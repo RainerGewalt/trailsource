@@ -30,6 +30,9 @@ type VariableNode struct {
 	// ("access_level", "user_access_level"); Item then holds 0 for them.
 	// Filled only with BrowseOptions.Shape, like the two above.
 	AccessUnread []string
+	// ShapeUnread names the array attributes the server failed to return.
+	// Like AccessUnread, it is filled on the snapshot path only.
+	ShapeUnread []string
 }
 
 // BrowseOptions are optional parts of a browse that run never asks for.
@@ -105,6 +108,7 @@ type varAttrs struct {
 	ValueRank       *int32    // only when shape attributes were requested
 	ArrayDimensions *[]uint32 // only when shape attributes were requested; empty list = read, none given
 	AccessUnread    []string  // only when shape attributes were requested
+	ShapeUnread     []string  // only when shape attributes were requested
 }
 
 // addressSpace is what the walker needs from a session. sessionSpace
@@ -401,7 +405,7 @@ func (w *walker) variable(ref nodeRef, path, norm string, a varAttrs) VariableNo
 		item.UserAccessLevel = *a.UserAccessLevel
 		item.UserWritable = ua.AccessLevelType(*a.UserAccessLevel)&ua.AccessLevelTypeCurrentWrite != 0
 	}
-	return VariableNode{NodeID: ref.ID, Item: item, ValueRank: a.ValueRank, ArrayDimensions: a.ArrayDimensions, AccessUnread: a.AccessUnread}
+	return VariableNode{NodeID: ref.ID, Item: item, ValueRank: a.ValueRank, ArrayDimensions: a.ArrayDimensions, AccessUnread: a.AccessUnread, ShapeUnread: a.ShapeUnread}
 }
 
 // Batch sizes stay well below common server operation limits
@@ -700,6 +704,14 @@ func (s *sessionSpace) readChunk(ctx context.Context, ids []*ua.NodeID, out []va
 		}
 		if s.shape {
 			a.ValueRank, a.ArrayDimensions = shapeOf(r[4], r[5])
+			if a.ValueRank == nil {
+				a.ShapeUnread = append(a.ShapeUnread, snapshotfile.FieldValueRank)
+			}
+			// ArrayDimensions is optional: only this status says that the
+			// variable does not have it. Everything else is a failed read.
+			if a.ArrayDimensions == nil && (r[5] == nil || r[5].Status != ua.StatusBadAttributeIDInvalid) {
+				a.ShapeUnread = append(a.ShapeUnread, snapshotfile.FieldArrayDimensions)
+			}
 			// The inventory records an unread access level as 0, which reads
 			// like "no access": name it, so that diff does not take a failed
 			// read for a lost right.

@@ -285,7 +285,7 @@ func TestEndpointWithoutUserInfo(t *testing.T) {
 		"opc.tcp://user:p/w@plc:4840":      "",
 		"opc.tcp://user:p w%@plc:4840":     "",
 	} {
-		if got := withoutUserInfo(in); got != want {
+		if got := WithoutUserInfo(in); got != want {
 			t.Errorf("%s: %q, want %q", in, got, want)
 		}
 	}

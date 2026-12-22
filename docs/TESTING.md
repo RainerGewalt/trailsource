@@ -207,9 +207,9 @@ Recorded controls:
   `truncated`, `skipped`, `max_depth` or the array form not carried from the
   browse into the file, `TestBrowseWritesWhatItSaw` fails; with the
   credentials of the endpoint kept,
-  `TestSnapshotLeavesOutCredentialsOfTheEndpoint`; with an unread array form
-  passed as no change, `TestFailedReadsAreNeitherChangeNorAllClear` and
-  `TestDiffLeavesUnreadShapeUndecided`; with an unreadable root variable not
+  `TestBrowseLeavesOutCredentialsOfTheEndpoint`; with an unread array form
+  passed as no change, `TestFailedReadsAreNeitherChangeNorAllClear`,
+  `TestFailedReadOfAnArraySize` and `TestDiffLeavesUnreadShapeUndecided`; with an unreadable root variable not
   listed, `TestUnreadableRootVariableIsNamed`; with the order of nested roots
   ignored, `TestNestedRootsInAnotherOrderAreRefused`; with doubts about any
   right ignored under `--fail-on access`,
