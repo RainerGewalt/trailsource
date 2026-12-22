@@ -7,6 +7,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -404,11 +405,8 @@ func (c *Config) validate() error {
 	if c.Site == "" || c.Line == "" || c.Device == "" {
 		errs = append(errs, errors.New("site, line and device are required"))
 	}
-	if c.Source.Endpoint == "" {
-		errs = append(errs, errors.New("source.endpoint is required"))
-	}
-	if !strings.HasPrefix(c.Source.Endpoint, "opc.tcp://") {
-		errs = append(errs, fmt.Errorf("source.endpoint must start with opc.tcp://, got %q", c.Source.Endpoint))
+	if err := checkEndpoint(c.Source.Endpoint); err != nil {
+		errs = append(errs, err)
 	}
 	switch c.Source.Auth {
 	case "anonymous":
@@ -443,6 +441,33 @@ func (c *Config) validate() error {
 		errs = append(errs, errors.New("mqtt.topic_prefix must not contain wildcards"))
 	}
 	return errors.Join(errs...)
+}
+
+// checkEndpoint refuses an address that holds a login: source.endpoint is
+// written to the log, the journal, the state file and MQTT, and sent to the
+// server in clear. No error repeats the value or wraps the one of url.Parse,
+// which quotes it: a malformed address can hold a password as well.
+func checkEndpoint(endpoint string) error {
+	if endpoint == "" {
+		return errors.New("source.endpoint is required")
+	}
+	// Any @ counts, not only what url.Parse takes for a login: with an
+	// unencoded /, ? or # in the password the address ends there for
+	// url.Parse, and the rest of the password reads as a path.
+	if strings.Contains(endpoint, "@") {
+		return errors.New("source.endpoint must not hold a user name or password (it contains an @); the address is written to the log, the journal and MQTT. " +
+			"Set source.auth: username with source.username and source.password or source.password_file; write an @ that belongs to the path as %40")
+	}
+	if !strings.HasPrefix(endpoint, "opc.tcp://") {
+		return errors.New("source.endpoint must start with opc.tcp://")
+	}
+	u, err := url.Parse(endpoint)
+	// A % is left in a host name only by an address that was encoded twice;
+	// in brackets it separates the zone of an IPv6 address.
+	if err != nil || u.Hostname() == "" || strings.Contains(u.Host, "%") && !strings.HasPrefix(u.Host, "[") {
+		return errors.New("source.endpoint is not a valid address; expected opc.tcp://<host>:<port>/<path>")
+	}
+	return nil
 }
 
 // The values the adapter accepts, spelt as OPC UA names them.
