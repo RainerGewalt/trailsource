@@ -7,6 +7,52 @@ Keep a Changelog; versions follow Semantic Versioning.
 
 ### Added
 
+- `trailsource diff <old> <new>` compares two snapshot files of a live
+  server without a broker: nodes matched by NodeId with the namespace URI,
+  so a reordered or renumbered server is no change; text output with `+`,
+  `-`, `~` or `--json`; `--fail-on` chooses which kinds of change
+  (`added`, `removed`, `changed`, `shape`, `write_lost`, `access`; default
+  all but `access`) make it exit 1; exit 2 when the files
+  cannot be compared (truncated, another `max_depth` that a browse
+  reached, different skipped nodes, other browse roots, other format
+  versions, a fingerprint that does not match the items), with the cause
+  named. `--allow-incomplete` accepts truncated files, different depths and
+  different skipped lists. The server's diagnostics object
+  (`Server.ServerDiagnostics`), which holds nodes per connected client, is
+  not compared. A note names sessions that differ in login or security.
+  Lost write access (`write_lost`) fails by default when the server took it
+  from the variable, or from an anonymous session. With a login by user name
+  it is `undecided` whether another user is the reason, since no file records
+  the name, and likewise when the server did not return the rights
+  (`access_unread`, recorded per variable): exit 2 unless a certain change
+  makes it 1. The same goes for an array form that could not be read
+  (`shape_unread`). A new right to write is listed with a note.
+  State files of `run` are accepted as input.
+- `trailsource browse <opc.tcp://...> --snapshot-out <file>` takes a
+  snapshot without a configuration file: an anonymous session without
+  encryption, with `--root`, `--max-depth`, `--max-nodes` (default 10000)
+  and `--timeout`. It takes no password; an address that holds one is
+  refused. `--config` stays the way to a secured session or a login.
+- `examples/interface-diff`: two snapshots to try `diff` without a server,
+  in the repository and in the release archives, and the guide
+  `docs/COMPARE_INTERFACES.md`.
+- `trailsource browse --snapshot-out <file>` writes that snapshot file
+  (`snapshot_version: 1`, described in `docs/RECORD_MAPPING.md`). It adds
+  the array form of every variable (`value_rank`, `array_dimensions`),
+  read only for snapshots, so a change from scalar to array is reported as
+  kind `shape`; the browse limits; whether the browse was truncated or
+  reached `max_depth`; the paths that could not be read or browsed; and how the session
+  was secured, without credentials. `--force` now replaces an existing
+  snapshot file as well as an existing mapping file; a replaced
+  snapshot file keeps its permissions, and a link or device is not replaced.
+  A user name or password
+  in `source.endpoint` is left out of the file, and of the file that
+  `--mapping-out` writes. `run`, its records,
+  its state files and the fingerprint are unchanged; its browse sends the
+  same requests as before.
+- `configs/browse-minimal.yaml`: the four values `browse --config` needs.
+- `browse` refuses arguments it does not know; it used to ignore them.
+
 - Release archives carry the full licence texts of every module linked
   into the binary and of the Go standard library in
   `third_party/licenses/`; the container image carries `LICENSE`, `NOTICE`

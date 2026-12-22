@@ -48,7 +48,7 @@ func TestUnknownCommandIsNamed(t *testing.T) {
 
 func TestHelpNamesTheEndpointsFlags(t *testing.T) {
 	_, stderr, _ := runCLI(t, t.TempDir(), "help")
-	for _, want := range []string{"endpoints [--json] [--timeout <d>]", "browse --config <file> [--json] [--mapping-out <file> [--force]]"} {
+	for _, want := range []string{"endpoints [--json] [--timeout <d>]", "browse <opc.tcp://host:port/path> --snapshot-out <file>", "browse --config <file> [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force]", "diff [--json] [--fail-on <kinds>]", "compare two TrailSource snapshot files of a live server"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("help lacks %q:\n%s", want, stderr)
 		}
@@ -123,5 +123,95 @@ func TestVerifyRefusesAnEmptyJournal(t *testing.T) {
 	stdout, _, code := runCLI(t, dir, "verify", "empty.jsonl")
 	if code != 1 || !strings.Contains(stdout, "EMPTY") || strings.Contains(stdout, ": OK") {
 		t.Fatalf("exit %d, stdout:\n%s", code, stdout)
+	}
+}
+
+// browse --snapshot-out does not replace an existing file without --force,
+// says so before it connects, and refuses the same file for both outputs.
+func TestSnapshotOutDoesNotOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "c.yaml")
+	if err := os.WriteFile(cfg, []byte(cliConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snap := filepath.Join(dir, "baseline.json")
+	kept := []byte("{\"snapshot_version\": 1}\n")
+	if err := os.WriteFile(snap, kept, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runCLI(t, dir, "browse", "--config", cfg, "--snapshot-out", snap)
+	if code != 1 || !strings.Contains(stderr, "exists") || !strings.Contains(stderr, "--force") || strings.Contains(stderr, "connect") {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+	if got, _ := os.ReadFile(snap); !bytes.Equal(got, kept) {
+		t.Fatalf("snapshot changed:\n%s", got)
+	}
+	_, stderr, code = runCLI(t, dir, "browse", "--config", cfg, "--snapshot-out", snap, "--force")
+	if code != 1 || strings.Contains(stderr, "--force") {
+		t.Fatalf("with --force: exit %d, stderr:\n%s", code, stderr)
+	}
+	for _, other := range []string{snap, "./baseline.json", filepath.Join(dir, ".", "baseline.json")} {
+		_, stderr, code = runCLI(t, dir, "browse", "--config", cfg, "--snapshot-out", snap, "--mapping-out", other, "--force")
+		if code != 2 || !strings.Contains(stderr, "same file") {
+			t.Fatalf("same file %s: exit %d, stderr:\n%s", other, code, stderr)
+		}
+	}
+}
+
+// The shipped minimal configuration loads: four values, no broker settings.
+func TestBrowseMinimalConfigLoads(t *testing.T) {
+	minimal, err := filepath.Abs(filepath.Join("..", "..", "configs", "browse-minimal.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := runCLI(t, t.TempDir(), "config-version", "--config", minimal)
+	if code != 0 || strings.TrimSpace(stdout) == "" {
+		t.Fatalf("exit %d, stdout %q, stderr:\n%s", code, stdout, stderr)
+	}
+}
+
+func TestBrowseHelpSaysReadOnly(t *testing.T) {
+	_, stderr, code := runCLI(t, t.TempDir(), "browse", "--help")
+	if code != 2 || !strings.Contains(stderr, "never writes, calls methods or subscribes") || !strings.Contains(stderr, "--snapshot-out") {
+		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
+	}
+}
+
+// browse takes a server address instead of a configuration, but no secrets,
+// and does not mix the two.
+func TestBrowseWithoutAConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "c.yaml")
+	if err := os.WriteFile(cfg, []byte(cliConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const addr = "opc.tcp://127.0.0.1:1/unreachable"
+	for _, tc := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"browse"}, 2, "or --config <file> is required"},
+		{[]string{"browse", addr, addr}, 2, "or --config <file> is required"},
+		{[]string{"browse", addr, "--config", cfg}, 2, "not both"},
+		{[]string{"browse", "--config", cfg, "--max-depth", "3"}, 2, "--max-depth only without --config"},
+		{[]string{"browse", addr, "--max-nodes", "-1"}, 2, "must not be negative"},
+		{[]string{"browse", "opc.tcp://user:geheim@127.0.0.1:1"}, 2, "holds a user name or password"},
+		{[]string{"browse", addr, "--snapshot-out", "s.json"}, 1, "trailsource endpoints " + addr},
+	} {
+		_, stderr, code := runCLI(t, dir, tc.args...)
+		if code != tc.code || !strings.Contains(stderr, tc.want) || strings.Contains(stderr, "geheim") {
+			t.Errorf("%v: exit %d, want %d and %q; stderr:\n%s", tc.args, code, tc.code, tc.want, stderr)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "s.json")); err == nil {
+		t.Error("a failed browse left a snapshot file")
+	}
+}
+
+func TestIndexRootsNamesTheURIForm(t *testing.T) {
+	got := indexRoots([]string{"ns=2;s=Plant", "nsu=urn:x;s=Plant", "ns=0;i=85", "i=85", "ns=9;s=Far"}, []string{"http://opcfoundation.org/UA/", "urn:server", "urn:x"})
+	if len(got) != 1 || got[0] != [2]string{"ns=2;s=Plant", "nsu=urn:x;s=Plant"} {
+		t.Fatalf("%v", got)
 	}
 }

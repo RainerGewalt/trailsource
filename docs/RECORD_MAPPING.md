@@ -188,6 +188,141 @@ cosmetic edits do not create a new generation. The scenario
 `make scenario-server-restart` checks the first two rows and the added
 variables end to end against the simulator.
 
+## Snapshot files (`browse --snapshot-out`, `diff`)
+
+`trailsource browse --snapshot-out <file>`, with a server address or
+`--config`, writes one browse of a live server to a JSON file; `trailsource
+diff <old> <new>` compares two such files offline, without a broker
+([COMPARE_INTERFACES.md](COMPARE_INTERFACES.md) is the guide). The file is a public interface,
+versioned by `snapshot_version`. It is not a record and does not change
+records, state files or the fingerprint: `run` neither reads nor writes it.
+
+```json
+{
+  "snapshot_version": 1,
+  "source_id": "plant-a-ext-01-extruder-01-opcua",
+  "endpoint": "opc.tcp://opcua-sim:4840/trailsource",
+  "browse_roots": ["nsu=urn:trailsource:sim:opcua;s=Plant"],
+  "fingerprint_version": 2,
+  "taken_at": "2026-12-19T17:54:27.512Z",
+  "fingerprint": "sha256:f276db9d...",
+  "truncated": false,
+  "depth_limited": false,
+  "browse_limits": {"max_depth": 8, "max_nodes": 5000},
+  "session": {"auth": "anonymous", "security_policy": "None", "security_mode": "None"},
+  "skipped": [],
+  "items": [
+    {"node_id": "ns=2;s=Plant.Line01.Extruder01.MeltTempC", "browse_path": "...", "...": "...",
+     "value_rank": -1, "array_dimensions": []}
+  ]
+}
+```
+
+| Member | Meaning |
+|---|---|
+| `snapshot_version` | `1`. A reader refuses other versions. Members may be added within version 1; readers ignore members they do not know. |
+| `source_id`, `endpoint`, `browse_roots`, `fingerprint_version`, `taken_at`, `fingerprint` | As in the state file of `run`, but `endpoint` without a user name or password; `fingerprint` is computed exactly as for inventory records, so a snapshot and an inventory record of the same server carry the same value. |
+| `truncated` | The browse stopped at `max_nodes`; the file does not hold the whole address space below the roots. |
+| `depth_limited` | The browse entered a node at `max_depth`, whose children it does not ask for; deeper nodes may be missing. Set as soon as that depth was reached, also when nothing lies below. A missing member means "not known". |
+| `browse_limits` | `max_depth` and `max_nodes` of the browse. |
+| `session` | How the session was secured: auth kind, policy, mode. Never a user name, password, certificate, key or path, and nothing about the machine that ran the browse. |
+| `skipped` | Sorted browse paths of nodes this browse could not fully see: variables the session was not allowed to read, or some of whose attributes it was not allowed to read (`BadUserAccessDenied`, `BadNotReadable`, `BadSecurityModeInsufficient`; such a variable is still in `items`, as `run` records it), variables whose read or whose data type failed with another error, and nodes whose references could not be browsed, whatever the reason, so their subtree is missing. A browse root is listed by its NodeId in URI form. Nodes that disappeared during the browse are not listed. |
+| `items` | The inventory items (as in `payload.nodes`), each with `value_rank` (`-1` scalar, `0` one or more dimensions, `n` exactly n dimensions) and `array_dimensions`. A missing member means "not read"; `0`, `-1` and `[]` are values and are always written. `access_unread` lists the access members the server did not return; they hold `0`, which says nothing about the rights. `shape_unread` lists the array members the server failed to return or returned with an implausible value; an `array_dimensions` that is missing and not listed there is an attribute the server does not have. |
+
+A state file of `run` (`state/<source_id>.inventory.json`) is accepted as
+input as well. It has no array form, so `value_rank` and `array_dimensions`
+are not compared against it; it lists no skipped nodes and records neither
+its `max_depth` nor whether its browse was truncated (a truncated `run` only
+logs it), so check the configuration and the adapter log before comparing
+one.
+
+Browse roots are compared as configured. Configure them with the namespace
+URI (`nsu=...;s=Plant`), not the index (`ns=2;s=Plant`): an index-form
+root names another node after the server renumbers its namespaces, and the
+same root written in both forms counts as different roots.
+
+**Comparison.** Nodes are matched by NodeId in URI form, so a reordered
+server and a renumbered namespace are no change. Every change has a kind,
+and `--fail-on` (default `added,removed,changed,shape,write_lost`; an empty
+list is a usage error) names the kinds that make `diff` exit 1:
+
+| Kind | Reported when |
+|---|---|
+| `added` / `removed` | the node is only in the new / only in the old file |
+| `changed` | `browse_name`, `browse_path`, `normalized_path`, `node_class` or `data_type` differ |
+| `shape` | `value_rank` or `array_dimensions` differ (both files must have read them, see Undecided) |
+| `write_lost` | `access_level` or `user_access_level` held CurrentWrite (bit 1) and no longer does |
+| `access` | any other difference of `access_level` or `user_access_level`; `--fail-on access` includes `write_lost` |
+| `description` | the description differs; listed, never fails |
+
+`--json` prints `diff` in the structure of `payload.diff`, both
+fingerprints, `reason_code` (the inventory reason codes, removed before
+changed before added; `source.node_changed` also for a diff of access
+levels or descriptions only, for which `run` writes no record because the
+fingerprint is the same), `namespaces` (`added`/`removed`
+URIs used by the items of only one file), `counts`, `fail_on`, `failed`,
+`undecided`, `problems` and `notes`.
+
+**Comparability.** `diff` exits 2 and names the cause when the files
+cannot be compared: another `snapshot_version` or `fingerprint_version`,
+other browse roots, or the same ones in another order when a node lies below
+more than one of them, a truncated file, another `max_depth` when at least one
+browse reached its limit (`browse_depth`), different `skipped` lists, a
+`fingerprint` that does not match the file's items, or a node listed twice.
+The fingerprint check is a consistency check over the fingerprinted fields
+(path, NodeId, node class, data type), not tamper protection: edits to
+other members pass it, and anyone who can edit the file can recompute it.
+Keep baselines under version control. Equal `skipped` lists are comparable and
+are named in a note, and so are a reached `max_depth` and two sessions with
+another kind of login or security. `--allow-incomplete` lifts only
+`truncated`, `browse_depth`, different `skipped` lists and the causes
+below; the lifted causes stay in the notes.
+
+**Undecided.** `access_level` is a statement about the server,
+`user_access_level` one about the user of the session, whose name no file
+records. While `write_lost` is in `--fail-on`, `diff` therefore leaves it
+open whether a user lost write access when
+
+- the sessions used another kind of login and the old one could write a
+  variable of both files, or only the session lost the right and the two
+  sessions are not both anonymous (`user_context`);
+- the server did not return an access level that may have held CurrentWrite
+  (`access_unread`).
+
+With `access` in `--fail-on` the same holds for every right: any unread level,
+and any change that only the session's level shows, leave `access` open. While
+`shape` is in `--fail-on`, these leave `shape` open (`shape_unread`): a missing
+`value_rank`; a failed read of `array_dimensions`, unless the variable is a
+single value in both files; a size that only one of the files states.
+`ArrayDimensions` is an optional attribute: a server that does not have it
+gives no reason to doubt. A state file of `run` has no array form at all
+and says so in a note instead.
+
+The files are still compared (`comparable` is true): `problems` names the
+cause and `undecided` the kinds. A change that is certain makes the exit code
+1, a lost `access_level` among them; without one it is 2. Usage
+errors and unreadable files are exit 2 too; `verify` exits 1 for those.
+
+**Server diagnostics.** Everything below `Server.ServerDiagnostics` is in
+the file and in the fingerprint, but `diff` leaves it out, in `items` and in
+`skipped`. A server adds an object per connected client there, with a name
+and NodeIds of its own choosing, and the browse is such a client: two
+snapshots of an unchanged server would differ. When only these nodes differ,
+the fingerprints differ, `diff` reports no change and a note says why.
+
+**What is a breaking change?** `diff` reports differences and makes no
+judgement. Typical effects on consumers:
+
+| Difference | Usual effect |
+|---|---|
+| `removed` | a consumer bound to the node gets no more values |
+| `changed` `data_type` | typed consumers fail to decode or convert silently |
+| `shape`, scalar to array (`value_rank` -1 to 1) | typed consumers expect one value and get a list |
+| `changed` `browse_path` (rename or move) | bindings by path or name break; bindings by NodeId may survive |
+| `write_lost` | a writer fails; readers are unaffected |
+| `added` | usually harmless; a new value nobody records yet |
+| `description` | none for machines |
+
 ## OPC UA: `source.bridge.restarted`
 
 The first record of every process start, with `chain_restart` and

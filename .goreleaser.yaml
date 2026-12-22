@@ -47,6 +47,9 @@ archives:
       - NOTICE
       - README.md
       - docs/CONNECT_YOUR_SERVER.md
+      - docs/COMPARE_INTERFACES.md
+      # Two snapshots to try "trailsource diff" without a server.
+      - examples/interface-diff/*.json
       # Full licence texts of the linked modules, the Go standard library
       # and the image's Alpine packages (scripts/third_party_licenses.sh).
       - third_party/licenses/**/*
@@ -82,7 +85,9 @@ release:
 
     **Install.** Archives below for Linux, macOS and Windows (amd64, arm64),
     each with `LICENSE`, `NOTICE`, the full third-party licence texts in
-    `third_party/licenses/`, `README.md` and `docs/CONNECT_YOUR_SERVER.md`; `checksums.txt` holds their SHA-256.
+    `third_party/licenses/`, `README.md`, `docs/CONNECT_YOUR_SERVER.md`,
+    `docs/COMPARE_INTERFACES.md` and the two snapshots of its example;
+    `checksums.txt` holds their SHA-256.
     `go install github.com/RainerGewalt/trailsource/cmd/trailsource@{{ .Tag }}`,
     or the container image (linux/amd64, linux/arm64, non-root, the Go
     adapter only); its location is in the release notes.

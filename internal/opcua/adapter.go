@@ -1269,9 +1269,10 @@ func Thumbprint(der []byte) string {
 }
 
 // checkPinned compares a configured thumbprint with the one the server
-// presented. Colons, spaces and case are ignored. An empty pin accepts any
-// certificate: gopcua does not validate server certificates against a
-// trust list, so the pin is the only check.
+// presented. Colons, spaces and case are ignored. It is an additional check:
+// in dial a secured session's server certificate has already passed the
+// trust list (trust.Store.Check) before the pin is compared. An empty pin
+// adds no constraint beyond that trust list.
 func checkPinned(pinned, got string) error {
 	if pinned == "" {
 		return nil

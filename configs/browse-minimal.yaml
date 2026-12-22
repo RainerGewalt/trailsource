@@ -1,0 +1,17 @@
+# Smallest configuration for "trailsource browse" and "browse --snapshot-out".
+# An anonymous session without encryption needs no file at all: "trailsource
+# browse opc.tcp://... --snapshot-out baseline.json". Start from this file to
+# add security_policy, security_mode, auth or a trust list
+# (docs/CONNECT_YOUR_SERVER.md).
+# browse needs only these four values; it contacts no MQTT broker and writes
+# no journal or state. site, line and device are placeholders here: diff does
+# not compare them. Point endpoint at your server (here: the bundled
+# simulator on this machine, `make demo` or sim/opcua/main.py).
+#
+#   trailsource browse --config configs/browse-minimal.yaml --snapshot-out baseline.json
+#   trailsource diff baseline.json current.json
+site: demo
+line: demo
+device: server
+source:
+  endpoint: opc.tcp://127.0.0.1:4840/trailsource
