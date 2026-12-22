@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -96,8 +97,9 @@ func plain(items []Item) []inventory.Item {
 }
 
 // Write writes f as indented JSON. An existing file is replaced only with
-// force (atomically, through a temporary file next to it); without force the
-// write fails when path exists.
+// force (atomically, through a temporary file next to it, with the same
+// permissions); without force the write fails when path exists. Links, devices
+// and pipes are never replaced.
 func Write(path string, f *File) error { return write(path, f, false) }
 
 // WriteForce is Write that replaces an existing file.
@@ -132,6 +134,16 @@ func write(path string, f *File, force bool) error {
 		}
 		return err
 	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return write(path, f, false)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file and is not replaced", path)
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
@@ -141,7 +153,7 @@ func write(path string, f *File, force bool) error {
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := tmp.Chmod(info.Mode().Perm()); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -222,6 +234,7 @@ const (
 	ProblemSkipped            = "skipped_differs"
 	ProblemUserContext        = "user_context"
 	ProblemAccessUnread       = "access_unread"
+	ProblemShapeUnread        = "shape_unread"
 )
 
 // check returns the problems of one file on its own.
@@ -258,6 +271,8 @@ func Comparable(oldF, newF *File, allowIncomplete bool) []Problem {
 	if oldF.SnapshotVersion == Version && newF.SnapshotVersion == Version {
 		if !sameSet(oldF.BrowseRoots, newF.BrowseRoots) {
 			all = append(all, Problem{Code: ProblemBrowseRoots, Detail: fmt.Sprintf("browse roots differ: old %v, new %v", oldF.BrowseRoots, newF.BrowseRoots)})
+		} else if node := underAnotherRoot(oldF, newF); node != "" {
+			all = append(all, Problem{Code: ProblemBrowseRoots, Detail: fmt.Sprintf("the browse roots are the same in another order (old %v, new %v), and a node below more than one of them is listed below the first, so its path would look changed (%s); use the same order", oldF.BrowseRoots, newF.BrowseRoots, node)})
 		}
 		if depthsDiffer(oldF, newF) {
 			all = append(all, Problem{Code: ProblemBrowseDepth, Incomplete: true, Detail: fmt.Sprintf("the browses stopped at different depths (max_depth old %d, new %d): a node below the smaller one would look added or removed; take both snapshots with the same max_depth", oldF.BrowseLimits.MaxDepth, newF.BrowseLimits.MaxDepth)})
@@ -275,6 +290,29 @@ func Comparable(oldF, newF *File, allowIncomplete bool) []Problem {
 		out = append(out, p)
 	}
 	return out
+}
+
+// underAnotherRoot returns a node that the two files list below different
+// browse roots although the roots are only ordered differently; "" if there is
+// none. A normalized path starts with the NodeId of its root.
+func underAnotherRoot(oldF, newF *File) string {
+	if slices.Equal(oldF.BrowseRoots, newF.BrowseRoots) {
+		return ""
+	}
+	rootOf := func(it Item) string {
+		root, _, _ := strings.Cut(it.NormalizedPath, "/{")
+		return root
+	}
+	oldRoot := make(map[string]string, len(oldF.Items))
+	for _, it := range oldF.Items {
+		oldRoot[it.Key()] = rootOf(it)
+	}
+	for _, it := range newF.Items {
+		if root, both := oldRoot[it.Key()]; both && root != rootOf(it) {
+			return it.Key()
+		}
+	}
+	return ""
 }
 
 // depthsDiffer reports whether two snapshots were taken with a different
@@ -390,9 +428,9 @@ type Namespaces struct {
 type Result struct {
 	Diff       inventory.Diff `json:"diff"`
 	Namespaces Namespaces     `json:"namespaces"`
-	// ShapeOneSided counts nodes in both files whose array form was read in
-	// only one of them; for those, a shape change cannot be seen.
-	ShapeOneSided int `json:"-"`
+	// ShapeUnread counts nodes in both files whose array form at least one of
+	// the browses did not fully read; a change of it is not reported.
+	ShapeUnread int `json:"-"`
 	// AccessUnread counts nodes in both files with an access level that one of
 	// the browses could not read; a change of it is not reported.
 	AccessUnread int `json:"-"`
@@ -416,7 +454,7 @@ func Compare(oldF, newF *File) Result {
 	for _, it := range oldItems {
 		oldByKey[it.Key()] = it
 	}
-	oneSided, accessUnread := 0, 0
+	shapeUnread, accessUnread := 0, 0
 	unread := map[string]bool{} // node id and field
 	for _, it := range newItems {
 		prev, both := oldByKey[it.Key()]
@@ -435,8 +473,8 @@ func Compare(oldF, newF *File) Result {
 		if prev.Description != it.Description {
 			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: "description", Old: prev.Description, New: it.Description})
 		}
-		if (prev.ValueRank == nil) != (it.ValueRank == nil) || (prev.ArrayDimensions == nil) != (it.ArrayDimensions == nil) {
-			oneSided++
+		if prev.ValueRank == nil || it.ValueRank == nil || (prev.ArrayDimensions == nil) != (it.ArrayDimensions == nil) {
+			shapeUnread++
 		}
 		if prev.ValueRank != nil && it.ValueRank != nil && *prev.ValueRank != *it.ValueRank {
 			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: "value_rank", Old: fmt.Sprint(*prev.ValueRank), New: fmt.Sprint(*it.ValueRank)})
@@ -463,7 +501,7 @@ func Compare(oldF, newF *File) Result {
 		return d.Changed[i].NodeID < d.Changed[j].NodeID
 	})
 	oldNS, newNS := uris(oldItems), uris(newItems)
-	r := Result{Diff: d, Namespaces: Namespaces{Added: []string{}, Removed: []string{}}, ShapeOneSided: oneSided, AccessUnread: accessUnread, WriteGained: len(gained),
+	r := Result{Diff: d, Namespaces: Namespaces{Added: []string{}, Removed: []string{}}, ShapeUnread: shapeUnread, AccessUnread: accessUnread, WriteGained: len(gained),
 		DiagnosticsDiffer: !inventory.Compute(plain(oldDiagnostics), plain(newDiagnostics)).Empty()}
 	for u := range newNS {
 		if !oldNS[u] {

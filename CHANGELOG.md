@@ -25,7 +25,8 @@ Keep a Changelog; versions follow Semantic Versioning.
   it is `undecided` whether another user is the reason, since no file records
   the name, and likewise when the server did not return the rights
   (`access_unread`, recorded per variable): exit 2 unless a certain change
-  makes it 1. A new right to write is listed with a note.
+  makes it 1. The same goes for an array form that could not be read
+  (`shape_unread`). A new right to write is listed with a note.
   State files of `run` are accepted as input.
 - `trailsource browse <opc.tcp://...> --snapshot-out <file>` takes a
   snapshot without a configuration file: an anonymous session without
@@ -42,7 +43,10 @@ Keep a Changelog; versions follow Semantic Versioning.
   kind `shape`; the browse limits; whether the browse was truncated or
   reached `max_depth`; the paths that could not be read or browsed; and how the session
   was secured, without credentials. `--force` now replaces an existing
-  snapshot file as well as an existing mapping file. `run`, its records,
+  snapshot file as well as an existing mapping file; a replaced
+  snapshot file keeps its permissions, and a link or device is not replaced.
+  A user name or password
+  in `source.endpoint` is left out of the file. `run`, its records,
   its state files and the fingerprint are unchanged; its browse sends the
   same requests as before.
 - `configs/browse-minimal.yaml`: the four values `browse --config` needs.

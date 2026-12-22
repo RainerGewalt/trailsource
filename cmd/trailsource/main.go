@@ -332,10 +332,10 @@ func endpointsCmd(args []string) int {
 		return 0
 	}
 	for _, e := range eps {
-		fmt.Printf("%-22s %-15s level=%-3d tokens=%-30s %s\n", e.SecurityPolicy, e.SecurityMode, e.SecurityLevel, strings.Join(e.UserTokens, ","), e.URL)
+		fmt.Printf("%-22s %-15s level=%-3d tokens=%-30s %s\n", safe(e.SecurityPolicy), e.SecurityMode, e.SecurityLevel, strings.Join(e.UserTokens, ","), safe(e.URL))
 	}
 	if len(eps) > 0 {
-		fmt.Printf("server application_uri=%s product_uri=%s\n", eps[0].ApplicationURI, eps[0].ProductURI)
+		fmt.Printf("server application_uri=%s product_uri=%s\n", safe(eps[0].ApplicationURI), safe(eps[0].ProductURI))
 		seen := map[string]bool{}
 		for _, e := range eps {
 			if e.Thumbprint != "" && !seen[e.Thumbprint] {
@@ -433,9 +433,10 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	log.SetOutput(safeLines{os.Stderr})
 	ins, err := opcua.InspectWith(ctx, cfg, opcua.InspectOptions{Snapshot: *snapshotOut != ""})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "browse: %v\n", err)
+		fmt.Fprintf(os.Stderr, "browse: %s\n", safe(err.Error()))
 		var noSession *opcua.ConnectError
 		if *path == "" && errors.As(err, &noSession) {
 			fmt.Fprintf(os.Stderr, "browse: `trailsource endpoints %s` lists the security modes and logins the server accepts\n", cfg.Source.Endpoint)
@@ -453,11 +454,14 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 			return 1
 		}
 		fmt.Fprintf(os.Stderr, "browse: wrote snapshot with %d variables to %s\n", len(snap.Items), *snapshotOut)
+		if snap.Endpoint != ins.Endpoint {
+			fmt.Fprintln(os.Stderr, "browse: source.endpoint holds a user name or password; it is left out of the snapshot file (a login belongs into source.auth, source.username and source.password)")
+		}
 		if ins.Truncated {
 			fmt.Fprintf(os.Stderr, "browse: the snapshot is truncated at max_nodes=%d; diff refuses it without --allow-incomplete (raise %s or browse a smaller part)\n", cfg.Source.MaxNodes, raiseNodes)
 		}
 		for _, root := range indexRoots(ins.BrowseRoots, ins.Namespaces) {
-			fmt.Fprintf(os.Stderr, "browse: the root %s uses a namespace index, which the server may renumber; %s stays the same\n", root[0], root[1])
+			fmt.Fprintf(os.Stderr, "browse: the root %s uses a namespace index, which the server may renumber; %s stays the same\n", safe(root[0]), safe(root[1]))
 		}
 		if ins.DepthLimited {
 			fmt.Fprintf(os.Stderr, "browse: the browse reached max_depth=%d; nodes below that depth are not in the snapshot (raise %s to include them)\n", cfg.Source.MaxDepth, raiseDepth)
@@ -484,7 +488,7 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 		return 0
 	}
 	fmt.Printf("endpoint     %s\n", ins.Endpoint)
-	fmt.Printf("session      auth=%s policy=%s mode=%s server_uri=%s\n", ins.Session.Auth, ins.Session.SecurityPolicy, ins.Session.SecurityMode, ins.Session.ServerURI)
+	fmt.Printf("session      auth=%s policy=%s mode=%s server_uri=%s\n", ins.Session.Auth, ins.Session.SecurityPolicy, ins.Session.SecurityMode, safe(ins.Session.ServerURI))
 	fmt.Printf("roots        %s\n", strings.Join(ins.BrowseRoots, ", "))
 	fmt.Printf("variables    %d (visited %d nodes with %d requests in %s)\n", len(ins.Items), ins.Visited, ins.Requests, ins.Took)
 	if ins.Truncated {
@@ -498,7 +502,7 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 			access = "rw"
 			writable++
 		}
-		fmt.Printf("  %-2s %-12s %-60s %s\n", access, it.DataType, it.BrowsePath, it.NodeID)
+		fmt.Printf("  %-2s %-12s %-60s %s\n", access, safe(it.DataType), safe(it.BrowsePath), safe(it.NodeID))
 	}
 	if writable > 0 {
 		fmt.Printf("\n%d node(s) are writable for this session. TrailSource never writes; the access level is recorded so a reviewer can see it.\n", writable)

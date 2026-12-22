@@ -3,6 +3,7 @@ package opcua
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -72,8 +73,9 @@ type InspectOptions struct {
 func (in *Inspection) SnapshotFile(sourceID string, takenAt time.Time) *snapshotfile.File {
 	s := in.SessionSummary()
 	depthLimited := in.DepthLimited
+	endpoint := withoutUserInfo(in.Endpoint)
 	f := &snapshotfile.File{
-		SnapshotVersion: snapshotfile.Version, SourceID: sourceID, Endpoint: in.Endpoint, BrowseRoots: in.BrowseRoots,
+		SnapshotVersion: snapshotfile.Version, SourceID: sourceID, Endpoint: endpoint, BrowseRoots: in.BrowseRoots,
 		FingerprintVersion: inventory.FingerprintVersion, TakenAt: evidence.FormatTime(takenAt), Fingerprint: in.Fingerprint,
 		Truncated: in.Truncated, DepthLimited: &depthLimited, BrowseLimits: snapshotfile.Limits{MaxDepth: in.MaxDepth, MaxNodes: in.MaxNodes},
 		Session: &snapshotfile.Session{Auth: s.Auth, SecurityPolicy: s.SecurityPolicy, SecurityMode: s.SecurityMode},
@@ -84,6 +86,20 @@ func (in *Inspection) SnapshotFile(sourceID string, takenAt time.Time) *snapshot
 		f.Items = append(f.Items, snapshotfile.Item{Item: it, ValueRank: sh.ValueRank, ArrayDimensions: sh.ArrayDimensions, AccessUnread: sh.AccessUnread})
 	}
 	return f
+}
+
+// withoutUserInfo returns an endpoint URL without a user name and password. A
+// URL that cannot be read is left out as a whole, since it may hold them.
+func withoutUserInfo(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return ""
+	}
+	if u.User == nil {
+		return endpoint
+	}
+	u.User = nil
+	return u.String()
 }
 
 // SessionSummary is the part of the session description that a snapshot

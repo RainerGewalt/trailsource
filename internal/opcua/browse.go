@@ -165,6 +165,14 @@ func browseTree(ctx context.Context, as addressSpace, roots []*ua.NodeID, maxDep
 		}
 		w.rootNorm = inventory.NormalizeNodeID(root.String(), w.uri(root.Namespace()))
 		w.pathOf[key] = w.rootNorm // a root has no browse path; its NodeId in URI form survives a renumber
+		if attrs.Unreadable || attrs.Denied {
+			// Recorded all the same (a root is never dropped), but not fully
+			// seen: name it, like any other variable. Snapshot path only.
+			w.skipped[key] = w.rootNorm
+		}
+		if attrs.Unreadable {
+			attrs.AccessUnread = []string{snapshotfile.FieldAccessLevel, snapshotfile.FieldUserAccessLevel}
+		}
 		if err := w.enter(ctx, ref, "", "", 0, attrs, kids); err != nil {
 			return BrowseResult{}, err
 		}

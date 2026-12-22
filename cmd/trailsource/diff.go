@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/RainerGewalt/trailsource/internal/inventory"
 	"github.com/RainerGewalt/trailsource/internal/snapshotfile"
@@ -49,7 +49,7 @@ func runDiff(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print the comparison as JSON")
 	failOn := fs.String("fail-on", defaultFailOn, "kinds of change that make diff exit 1: any of "+strings.Join(failKinds, ",")+"; access includes write_lost")
-	allowIncomplete := fs.Bool("allow-incomplete", false, "compare snapshots that are truncated or differ in depth, skipped lists or login, or lack access rights")
+	allowIncomplete := fs.Bool("allow-incomplete", false, "compare snapshots that are truncated or differ in depth, skipped lists or login, or lack access rights or array forms")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, `usage: trailsource diff [--json] [--fail-on kinds] [--allow-incomplete] <old.json> <new.json>
 
@@ -60,7 +60,8 @@ server is no change.
 
 Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 2 usage error, unreadable file, files that cannot be compared, or no such
-change found but undecided whether a user lost write access
+change found but undecided whether there is one (rights of another user,
+rights or array form that could not be read)
 (unlike verify, which exits 1 for an unreadable file).`)
 		fs.PrintDefaults()
 	}
@@ -103,22 +104,19 @@ change found but undecided whether a user lost write access
 	}
 	out.Comparable = true
 	out.Notes = notes(oldF, newF, *allowIncomplete)
-	// What stays open about lost write access does not hide the comparison: a
-	// change that is certain still counts, and only without one is it exit 2.
-	var access snapshotfile.Access
-	if slices.Contains(kinds, snapshotfile.KindWriteLost) {
-		access = snapshotfile.WriteAccess(oldF, newF)
-	}
+	// What stays open does not hide the comparison: a change that is certain
+	// still counts, and only without one is it exit 2.
+	open := snapshotfile.LeftOpen(oldF, newF, kinds)
 	switch {
-	case len(access.Problems) > 0 && *allowIncomplete:
-		for _, p := range access.Problems {
+	case len(open.Problems) > 0 && *allowIncomplete:
+		for _, p := range open.Problems {
 			out.Notes = append(out.Notes, "compared despite: "+p.Detail)
 		}
-		access = snapshotfile.Access{}
-	case len(access.Problems) > 0:
-		out.Problems, out.Undecided = access.Problems, []string{snapshotfile.KindWriteLost}
+		open = snapshotfile.Undecided{}
+	case len(open.Problems) > 0:
+		out.Problems, out.Undecided = open.Problems, open.Kinds
 	}
-	if access.AssumesSameUser {
+	if open.AssumesSameUser {
 		out.Notes = append(out.Notes, "the files do not record the user name; that no user lost write access holds only if both logins were the same user")
 	}
 	res := snapshotfile.Compare(oldF, newF)
@@ -128,8 +126,8 @@ change found but undecided whether a user lost write access
 	if res.WriteGained > 0 {
 		out.Notes = append(out.Notes, fmt.Sprintf("%d variable(s) can now be written that could not be written before", res.WriteGained))
 	}
-	if res.ShapeOneSided > 0 && !oldF.FromState && !newF.FromState {
-		out.Notes = append(out.Notes, fmt.Sprintf("the array form of %d node(s) was read in only one file; shape changes of those nodes are not compared", res.ShapeOneSided))
+	if res.ShapeUnread > 0 && !oldF.FromState && !newF.FromState {
+		out.Notes = append(out.Notes, fmt.Sprintf("the array form of %d node(s) could not be read fully by at least one of the browses; changes there are not listed", res.ShapeUnread))
 	}
 	if res.DiagnosticsDiffer {
 		out.Notes = append(out.Notes, "the server's own diagnostics (Server.ServerDiagnostics: connected sessions, subscriptions) differ; they change with every client and are not compared")
@@ -155,11 +153,7 @@ change found but undecided whether a user lost write access
 		out.ReasonCode = status.Inventory(false, len(d.Added), len(d.Removed), len(changedNodes))
 	}
 	for _, k := range kinds {
-		n := out.Counts[k]
-		if k == snapshotfile.KindWriteLost {
-			n -= access.Unattributed
-		}
-		if n > 0 {
+		if out.Counts[k]-open.Unattributed[k] > 0 {
 			out.Failed = append(out.Failed, k)
 		}
 	}
@@ -232,9 +226,21 @@ func notes(oldF, newF *snapshotfile.File, allowIncomplete bool) []string {
 }
 
 func writeJSON(w io.Writer, v any) {
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(v)
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return
+	}
+	// JSON allows these characters in strings, a terminal acts on them. They
+	// can only stand inside a string, where an escape means the same.
+	var b strings.Builder
+	for _, r := range string(raw) {
+		if r != '\n' && unsafeRune(r) {
+			fmt.Fprintf(&b, "\\u%04x", r)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	fmt.Fprintln(w, b.String())
 }
 
 func printDiff(w io.Writer, out diffOutput, files []string) {
@@ -282,13 +288,35 @@ func printDiff(w io.Writer, out diffOutput, files []string) {
 }
 
 // safe quotes a string that comes from a server or a file when it holds
-// control characters, so it cannot move the cursor, recolour the terminal or
-// fake further lines of the output.
+// control characters, so it cannot move the cursor, recolour the terminal,
+// reorder the line or fake further lines of the output.
 func safe(s string) string {
-	if strings.IndexFunc(s, unicode.IsControl) < 0 {
+	if utf8.ValidString(s) && strings.IndexFunc(s, unsafeRune) < 0 {
 		return s
 	}
 	return strconv.Quote(s)
+}
+
+// unsafeRune reports whether a terminal acts on r instead of showing it:
+// control characters, direction marks, line and paragraph separators.
+func unsafeRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Bidi_Control, unicode.Zl, unicode.Zp)
+}
+
+// safeLines passes log lines on with everything unsafe in them quoted: they
+// may name nodes of a server.
+type safeLines struct{ w io.Writer }
+
+func (s safeLines) Write(p []byte) (int, error) {
+	line, end := strings.CutSuffix(string(p), "\n")
+	line = safe(line)
+	if end {
+		line += "\n"
+	}
+	if _, err := io.WriteString(s.w, line); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 func sorted(s []string) []string {

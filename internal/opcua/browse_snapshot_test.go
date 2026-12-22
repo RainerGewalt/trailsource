@@ -14,6 +14,7 @@ import (
 
 	"github.com/RainerGewalt/trailsource/internal/config"
 	"github.com/RainerGewalt/trailsource/internal/inventory"
+	"github.com/RainerGewalt/trailsource/internal/snapshotfile"
 )
 
 func TestSkippedListsOnlyAccessDeniedNodes(t *testing.T) {
@@ -274,6 +275,22 @@ func TestAccessDeniedClassification(t *testing.T) {
 	}
 }
 
+// A URL that cannot be read may still hold a password.
+func TestEndpointWithoutUserInfo(t *testing.T) {
+	for in, want := range map[string]string{
+		"opc.tcp://plc:4840/a@b":           "opc.tcp://plc:4840/a@b",
+		"opc.tcp://user:pw@plc:4840/x":     "opc.tcp://plc:4840/x",
+		"opc.tcp://user@plc:4840":          "opc.tcp://plc:4840",
+		"opc.tcp://user:p%40w@[fe80::1]:1": "opc.tcp://[fe80::1]:1",
+		"opc.tcp://user:p/w@plc:4840":      "",
+		"opc.tcp://user:p w%@plc:4840":     "",
+	} {
+		if got := withoutUserInfo(in); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
+}
+
 // The snapshot file names how the session was secured, never with what, and
 // nothing about the machine that took it.
 func TestSnapshotFileCarriesNoSecrets(t *testing.T) {
@@ -442,5 +459,23 @@ func TestPartlyDeniedVariableIsRecordedAndSkipped(t *testing.T) {
 	}
 	if strings.Join(res.Skipped, ",") != "root.b.b1" || !strings.Contains(strings.Join(paths(res), ","), "root.b.b1") {
 		t.Fatalf("skipped %v, nodes %v", res.Skipped, paths(res))
+	}
+}
+
+// A browse root is recorded also when its attributes could not be read, but
+// it is listed as skipped, and its rights are named as unread.
+func TestUnreadableRootVariableIsNamed(t *testing.T) {
+	for name, err := range map[string]error{"denied": ua.StatusBadUserAccessDenied, "failed": ua.StatusBadNotSupported} {
+		f := &fakeSpace{class: map[string]ua.NodeClass{"v": ua.NodeClassVariable}, fail: map[string]error{"v": err}, shape: map[string]int32{}}
+		res, browseErr := browseTree(context.Background(), f, []*ua.NodeID{ua.NewStringNodeID(1, "v")}, 5, 100, []string{"http://opcfoundation.org/UA/", "urn:x"})
+		if browseErr != nil || len(res.Nodes) != 1 {
+			t.Fatalf("%s: %v %+v", name, browseErr, res)
+		}
+		if !reflect.DeepEqual(res.Skipped, []string{"nsu=urn:x;s=v"}) {
+			t.Errorf("%s: skipped %v", name, res.Skipped)
+		}
+		if want := []string{snapshotfile.FieldAccessLevel, snapshotfile.FieldUserAccessLevel}; !reflect.DeepEqual(res.Nodes[0].AccessUnread, want) {
+			t.Errorf("%s: access_unread %v", name, res.Nodes[0].AccessUnread)
+		}
 	}
 }

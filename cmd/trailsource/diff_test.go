@@ -646,21 +646,103 @@ func TestValueRankZeroAndMinusOneAreKept(t *testing.T) {
 	}
 }
 
-// A shape read on one side only is named, not silently passed.
-func TestDiffNamesOneSidedShape(t *testing.T) {
-	f := fixtures()["base.json"].(*snapshotfile.File)
-	f.Items[2].ValueRank, f.Items[2].ArrayDimensions = nil, nil
-	path := filepath.Join(t.TempDir(), "noshape.json")
-	if err := snapshotfile.Write(path, f); err != nil {
-		t.Fatal(err)
+// An array form that one or both browses could not read is neither the same
+// nor another one. ArrayDimensions is optional: a server that never has it
+// gives no reason to doubt.
+func TestDiffLeavesUnreadShapeUndecided(t *testing.T) {
+	const scalar, array = 1, 3 // indexes of baseItems
+	write := func(edit func(items []snapshotfile.Item)) string {
+		f := fixtures()["base.json"].(*snapshotfile.File)
+		edit(f.Items)
+		path := filepath.Join(t.TempDir(), "f.json")
+		if err := snapshotfile.Write(path, f); err != nil {
+			t.Fatal(err)
+		}
+		return path
 	}
-	stdout, _, code := runDiffFiles("--json", filepath.Join(fixtureDir, "valuerank.json"), path)
-	var out diffOutput
-	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
-		t.Fatal(err)
+	base := write(func([]snapshotfile.Item) {})
+	noRank := write(func(items []snapshotfile.Item) { items[scalar].ValueRank, items[scalar].ArrayDimensions = nil, nil })
+	noSize := write(func(items []snapshotfile.Item) { items[array].ArrayDimensions = nil })
+	noDims := write(func(items []snapshotfile.Item) { items[scalar].ArrayDimensions = nil })
+	for _, c := range []struct {
+		name     string
+		args     []string
+		code     int
+		reported bool // by a note
+	}{
+		{"rank unread in the new file", []string{base, noRank}, 2, true},
+		{"rank unread in the old file", []string{noRank, base}, 2, true},
+		{"rank unread in both files", []string{noRank, noRank}, 2, true},
+		{"stated size unread in one file", []string{base, noSize}, 2, true},
+		{"size never stated", []string{noSize, noSize}, 0, false},
+		{"no size to state", []string{base, noDims}, 0, true},
+		{"shape not asked", []string{"--fail-on", "removed", noRank, noRank}, 0, true},
+		{"accepted", []string{"--allow-incomplete", noRank, noRank}, 0, true},
+		{"certain change next to it", []string{noRank, filepath.Join(fixtureDir, "removed.json")}, 1, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stdout, _, code := runDiffFiles(append([]string{"--json"}, c.args...)...)
+			var out diffOutput
+			if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+				t.Fatal(err)
+			}
+			if code != c.code {
+				t.Fatalf("exit %d, want %d: %+v", code, c.code, out)
+			}
+			if code == 2 && (strings.Join(out.Undecided, ",") != "shape" || len(out.Problems) != 1 || out.Problems[0].Code != snapshotfile.ProblemShapeUnread) {
+				t.Errorf("want undecided shape: %+v", out)
+			}
+			if got := strings.Contains(strings.Join(out.Notes, " "), "array form of 1 node(s) could not be read fully"); got != c.reported {
+				t.Errorf("notes %v", out.Notes)
+			}
+		})
 	}
-	if code != 0 || !strings.Contains(strings.Join(out.Notes, " "), "array form of 1 node(s) was read in only one file") {
-		t.Fatalf("exit %d notes %v", code, out.Notes)
+}
+
+// With --fail-on access, every right counts, and so does every doubt about
+// one: unread levels that never allowed writing, and rights of a user who may
+// be another one.
+func TestDiffLeavesEveryRightUndecidedOnRequest(t *testing.T) {
+	const node = 2 // index of baseItems
+	write := func(auth string, edit func(it *snapshotfile.Item)) string {
+		f := fixtures()["base.json"].(*snapshotfile.File)
+		f.Session.Auth = auth
+		edit(&f.Items[node])
+		path := filepath.Join(t.TempDir(), "f.json")
+		if err := snapshotfile.Write(path, f); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	same := func(*snapshotfile.Item) {}
+	hidden := func(it *snapshotfile.Item) { it.UserAccessLevel = 0 } // only this user may no longer read
+	closed := func(it *snapshotfile.Item) { it.AccessLevel, it.UserAccessLevel = 0, 0 }
+	unread := func(it *snapshotfile.Item) {
+		it.UserAccessLevel, it.AccessUnread = 0, []string{snapshotfile.FieldUserAccessLevel}
+	}
+	anon, user := write("anonymous", same), write("username", same)
+	for _, c := range []struct {
+		name           string
+		old, new       string
+		code, standard int // with --fail-on access and by default
+	}{
+		{"same anonymous rights", anon, anon, 0, 0},
+		{"anonymous lost reading", anon, write("anonymous", hidden), 1, 0},
+		{"a user lost reading", user, write("username", hidden), 2, 0},
+		{"the server closed the variable", user, write("username", closed), 1, 0},
+		{"unread right that never allowed writing", anon, write("anonymous", unread), 2, 0},
+		{"unread in both", write("anonymous", unread), write("anonymous", unread), 2, 0},
+		{"another kind of login", anon, user, 2, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stdout, stderr, code := runDiffFiles("--fail-on", "access", c.old, c.new)
+			if code != c.code {
+				t.Errorf("--fail-on access: exit %d, want %d\n%s%s", code, c.code, stdout, stderr)
+			}
+			if stdout, _, code := runDiffFiles(c.old, c.new); code != c.standard {
+				t.Errorf("default: exit %d, want %d\n%s", code, c.standard, stdout)
+			}
+		})
 	}
 }
 

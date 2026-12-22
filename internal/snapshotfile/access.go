@@ -53,16 +53,19 @@ func mayWrite(f *File, it Item, field string) bool {
 	return field == FieldAccessLevel || mayWrite(f, it, FieldAccessLevel)
 }
 
-// Access is what two files leave open about lost write access.
-type Access struct {
+// Undecided is what two files leave open about the kinds of change that were
+// asked for.
+type Undecided struct {
 	// Problems says why it cannot be told; none means that the listed changes
 	// decide it. All of them are Incomplete.
 	Problems []Problem
-	// Unattributed counts the listed write_lost changes that may come from
+	// Kinds names the kinds of change that the problems leave open, sorted.
+	Kinds []string
+	// Unattributed counts, by kind, the listed changes that may come from
 	// another user rather than from the server.
-	Unattributed int
-	// AssumesSameUser is set when no loss is seen, but only under the
-	// assumption that both logins were the same user.
+	Unattributed map[string]int
+	// AssumesSameUser is set when no change of a user's rights is seen, but
+	// only under the assumption that both logins were the same user.
 	AssumesSameUser bool
 }
 
@@ -70,65 +73,131 @@ type Access struct {
 // login has a name, and a snapshot never records it.
 const anonymous = "anonymous"
 
-// WriteAccess looks for what the comparison of the access levels cannot tell.
+// LeftOpen looks for what a comparison of the two files cannot tell about the
+// given kinds of change.
+//
 // AccessLevel is a statement about the server and always comparable.
-// UserAccessLevel is one about the user: a loss is only known to be the
-// server's when both sessions are known to be the same user. The caller asks
-// only when a lost write access matters.
-func WriteAccess(oldF, newF *File) Access {
+// UserAccessLevel is one about the user: a change is only known to be the
+// server's when both sessions are known to be the same user. What a browse
+// could not read is no statement at all.
+func LeftOpen(oldF, newF *File, kinds []string) Undecided {
+	asked := map[string]bool{}
+	for _, k := range kinds {
+		asked[k] = true
+	}
 	oldItems, _ := split(oldF.Items)
 	newItems, _ := split(newF.Items)
 	oldByKey := make(map[string]Item, len(oldItems))
 	for _, it := range oldItems {
 		oldByKey[it.Key()] = it
 	}
-	var unread, userOnly []string
-	userWrote := false
+	out := Undecided{Unattributed: map[string]int{}}
+	open := map[string]bool{}
+	var unread, userOnly, noShape []string
+	common, userWrote := false, false
 	for _, it := range newItems {
 		prev, both := oldByKey[it.Key()]
 		if !both {
 			continue
 		}
+		common = true
 		userWrote = userWrote || mayWrite(oldF, prev, FieldUserAccessLevel)
+		listed := false
 		for _, field := range []string{FieldAccessLevel, FieldUserAccessLevel} {
 			newRead := readAccess(newF, it, field)
 			if readAccess(oldF, prev, field) && newRead {
 				continue
 			}
-			// Only where a loss is possible: the level may have allowed
-			// writing before and is not known to allow it now.
-			if mayWrite(oldF, prev, field) && (!newRead || accessOf(it, field)&currentWrite == 0) {
-				unread = append(unread, it.BrowsePath)
-				break
+			// A loss is possible only if the level may have allowed writing
+			// before and is not known to allow it now.
+			loss := asked[KindWriteLost] && mayWrite(oldF, prev, field) && (!newRead || accessOf(it, field)&currentWrite == 0)
+			open[KindWriteLost] = open[KindWriteLost] || loss
+			open[KindAccess] = open[KindAccess] || asked[KindAccess]
+			if (loss || asked[KindAccess]) && !listed {
+				unread, listed = append(unread, it.BrowsePath), true
 			}
 		}
-		if lostWrite(oldF, prev, newF, it, FieldUserAccessLevel) && !lostWrite(oldF, prev, newF, it, FieldAccessLevel) {
+		if kind := userChange(oldF, prev, newF, it); asked[kind] {
 			userOnly = append(userOnly, it.BrowsePath)
+			out.Unattributed[kind]++
+		}
+		if asked[KindShape] && !oldF.FromState && !newF.FromState && shapeUnknown(prev, it) {
+			noShape = append(noShape, it.BrowsePath)
+			open[KindShape] = true
 		}
 	}
-	var out Access
+
 	a, b := oldF.Session, newF.Session
 	named := a != nil && b != nil
+	what, only := "a user lost write access", "only the session lost write access"
+	if asked[KindAccess] {
+		what, only = "the rights of a user changed", "only the rights of the session changed"
+	}
+	lossOpen, accessOpen := asked[KindWriteLost] && userWrote, asked[KindAccess] && common
 	switch {
 	case named && a.Auth == anonymous && b.Auth == anonymous:
-		// The same user: a loss is a loss.
-	case named && a.Auth != b.Auth && userWrote:
-		detail := fmt.Sprintf("the snapshots were taken with different logins (old %s, new %s), so it cannot be told whether a user lost write access; take both with the same login", a.Auth, b.Auth)
+		out.Unattributed = map[string]int{} // the same user: a loss is a loss
+	case named && a.Auth != b.Auth && (lossOpen || accessOpen):
+		detail := fmt.Sprintf("the snapshots were taken with different logins (old %s, new %s), so it cannot be told whether %s; take both with the same login", a.Auth, b.Auth, what)
 		if len(userOnly) > 0 {
-			detail += "; only the session lost it on " + some(userOnly)
+			detail += "; " + only + " on " + some(userOnly)
 		}
 		out.Problems = append(out.Problems, Problem{Code: ProblemUserContext, Incomplete: true, Detail: detail})
-		out.Unattributed = len(userOnly)
+		open[KindWriteLost], open[KindAccess] = open[KindWriteLost] || lossOpen, open[KindAccess] || accessOpen
 	case len(userOnly) > 0:
-		out.Problems = append(out.Problems, Problem{Code: ProblemUserContext, Incomplete: true, Detail: "only the session lost write access, and the files do not record which user it was, so another user may be the reason; if both were the same user, --allow-incomplete counts it as lost: " + some(userOnly)})
-		out.Unattributed = len(userOnly)
+		out.Problems = append(out.Problems, Problem{Code: ProblemUserContext, Incomplete: true, Detail: only + ", and the files do not record which user it was, so another user may be the reason; if both were the same user, --allow-incomplete counts it: " + some(userOnly)})
+		for kind := range out.Unattributed {
+			open[kind] = true
+		}
 	default:
-		out.AssumesSameUser = userWrote
+		out.AssumesSameUser = lossOpen || accessOpen
 	}
 	if len(unread) > 0 {
-		out.Problems = append(out.Problems, Problem{Code: ProblemAccessUnread, Incomplete: true, Detail: "the access rights could not be read, so it cannot be told whether write access was lost: " + some(unread)})
+		whether := "write access was lost"
+		if asked[KindAccess] {
+			whether = "they changed"
+		}
+		out.Problems = append(out.Problems, Problem{Code: ProblemAccessUnread, Incomplete: true, Detail: "the access rights could not be read, so it cannot be told whether " + whether + ": " + some(unread)})
 	}
+	if len(noShape) > 0 {
+		out.Problems = append(out.Problems, Problem{Code: ProblemShapeUnread, Incomplete: true, Detail: "the array form could not be read, so it cannot be told whether it changed: " + some(noShape)})
+	}
+	for kind, is := range open {
+		if is {
+			out.Kinds = append(out.Kinds, kind)
+		}
+	}
+	slices.Sort(out.Kinds)
 	return out
+}
+
+// userChange returns the kind of a change that only the session's level
+// shows, or "" when there is none or the server's own level explains it.
+func userChange(oldF *File, prev Item, newF *File, it Item) string {
+	if !readAccess(oldF, prev, FieldUserAccessLevel) || !readAccess(newF, it, FieldUserAccessLevel) || prev.UserAccessLevel == it.UserAccessLevel {
+		return ""
+	}
+	if lostWrite(oldF, prev, newF, it, FieldUserAccessLevel) {
+		if lostWrite(oldF, prev, newF, it, FieldAccessLevel) {
+			return ""
+		}
+		return KindWriteLost
+	}
+	if readAccess(oldF, prev, FieldAccessLevel) && readAccess(newF, it, FieldAccessLevel) && prev.AccessLevel != it.AccessLevel {
+		return ""
+	}
+	return KindAccess
+}
+
+// shapeUnknown reports whether a changed array form could go unseen. ValueRank
+// is mandatory for a variable. ArrayDimensions is optional: when a server does
+// not have it, that is no failed read, unless the other file states a size.
+func shapeUnknown(prev, it Item) bool {
+	if prev.ValueRank == nil || it.ValueRank == nil {
+		return true
+	}
+	stated := func(d *[]uint32) bool { return d != nil && len(*d) > 0 }
+	return prev.ArrayDimensions == nil && stated(it.ArrayDimensions) || it.ArrayDimensions == nil && stated(prev.ArrayDimensions)
 }
 
 // lostWrite reports whether both files read this level and it no longer holds

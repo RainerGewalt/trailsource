@@ -62,7 +62,7 @@ still gives exit 1. If you know that both snapshots used the same user,
 |---|---|
 | 0 | no change of the kinds in `--fail-on` |
 | 1 | such a change |
-| 2 | the files cannot be compared, no change was found but a user's right to write is `undecided`, or a usage error; the message says why |
+| 2 | the files cannot be compared, no change was found but something is `undecided`, or a usage error; the message says why |
 
 ## Your own server
 
@@ -99,7 +99,7 @@ trailsource browse --config my-server.yaml --snapshot-out before.json
 
 `trailsource endpoints opc.tcp://192.0.2.10:4840` lists what the server
 offers. The snapshot records how the session was secured, but no user name,
-password, certificate or key. It does hold the server's address and all
+password, certificate or key, also when the configured address holds one. It does hold the server's address and all
 variable names: treat it like other plant documentation.
 
 ## Between FAT and SAT
@@ -141,17 +141,24 @@ compares anyway and names the reason in a `note` line.
 | `truncated` | a browse stopped at `--max-nodes` | raise it, or name a `--root` |
 | `skipped_differs` | one browse could not read some nodes, for lack of rights or because a read failed | same login; try again |
 
-Different roots, an edited or damaged file and another file version are
-always refused.
+Different roots, a damaged file and another file version are
+always refused. So are the same roots in another order when a node lies below
+more than one of them: it is listed below the first.
 
-Two causes leave only the right to write open. The comparison is printed
-with an `undecided` line, and the exit code is 2 unless a certain change
-makes it 1. Both apply only while `write_lost` is in `--fail-on`.
+The check for an edited file covers names, paths and data types. An edited
+access right or array form passes it, so keep baselines under version control.
+
+Three causes leave one question open. The comparison is printed with an
+`undecided` line, and the exit code is 2 unless a certain change makes it 1.
+They count only while the kind they concern is in `--fail-on`: `write_lost`
+for the first two, `shape` for the last. With `access` in the list, the first
+two concern every right, not only the one to write.
 
 | Reason | Cause | Remedy |
 |---|---|---|
 | `user_context` | the logins differ in kind and the first one could write something; or only the session lost the right and it is not known to be the same user | same login for both; `--allow-incomplete` if it was the same user |
 | `access_unread` | the server did not return the rights of a variable that may have been writable | try again; an account that may read them |
+| `shape_unread` | the server did not return the array form of a variable, or its size in only one of the files | try again; `--fail-on` without `shape` if the server never returns it |
 
 ## What a comparison does not show
 

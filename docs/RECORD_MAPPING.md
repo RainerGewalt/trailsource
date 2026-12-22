@@ -221,7 +221,7 @@ records, state files or the fingerprint: `run` neither reads nor writes it.
 | Member | Meaning |
 |---|---|
 | `snapshot_version` | `1`. A reader refuses other versions. Members may be added within version 1; readers ignore members they do not know. |
-| `source_id`, `endpoint`, `browse_roots`, `fingerprint_version`, `taken_at`, `fingerprint` | As in the state file of `run`; `fingerprint` is computed exactly as for inventory records, so a snapshot and an inventory record of the same server carry the same value. |
+| `source_id`, `endpoint`, `browse_roots`, `fingerprint_version`, `taken_at`, `fingerprint` | As in the state file of `run`, but `endpoint` without a user name or password; `fingerprint` is computed exactly as for inventory records, so a snapshot and an inventory record of the same server carry the same value. |
 | `truncated` | The browse stopped at `max_nodes`; the file does not hold the whole address space below the roots. |
 | `depth_limited` | The browse entered a node at `max_depth`, whose children it does not ask for; deeper nodes may be missing. Set as soon as that depth was reached, also when nothing lies below. A missing member means "not known". |
 | `browse_limits` | `max_depth` and `max_nodes` of the browse. |
@@ -250,7 +250,7 @@ list is a usage error) names the kinds that make `diff` exit 1:
 |---|---|
 | `added` / `removed` | the node is only in the new / only in the old file |
 | `changed` | `browse_name`, `browse_path`, `normalized_path`, `node_class` or `data_type` differ |
-| `shape` | `value_rank` or `array_dimensions` differ (both files must have read them) |
+| `shape` | `value_rank` or `array_dimensions` differ (both files must have read them, see Undecided) |
 | `write_lost` | `access_level` or `user_access_level` held CurrentWrite (bit 1) and no longer does |
 | `access` | any other difference of `access_level` or `user_access_level`; `--fail-on access` includes `write_lost` |
 | `description` | the description differs; listed, never fails |
@@ -265,18 +265,17 @@ URIs used by the items of only one file), `counts`, `fail_on`, `failed`,
 
 **Comparability.** `diff` exits 2 and names the cause when the files
 cannot be compared: another `snapshot_version` or `fingerprint_version`,
-other browse roots, a truncated file, another `max_depth` when at least one
+other browse roots, or the same ones in another order when a node lies below
+more than one of them, a truncated file, another `max_depth` when at least one
 browse reached its limit (`browse_depth`), different `skipped` lists, a
 `fingerprint` that does not match the file's items, or a node listed twice.
 The fingerprint check is a consistency check over the fingerprinted fields
 (path, NodeId, node class, data type), not tamper protection: edits to
 other members pass it, and anyone who can edit the file can recompute it.
-Keep baselines under version control. When the array form of a node was
-read in only one of the files, that node's shape is not compared and a note
-says how many nodes that concerns. Equal `skipped` lists are comparable and
+Keep baselines under version control. Equal `skipped` lists are comparable and
 are named in a note, and so are a reached `max_depth` and two sessions with
 another kind of login or security. `--allow-incomplete` lifts only
-`truncated`, `browse_depth`, different `skipped` lists and the two causes
+`truncated`, `browse_depth`, different `skipped` lists and the causes
 below; the lifted causes stay in the notes.
 
 **Undecided.** `access_level` is a statement about the server,
@@ -290,8 +289,16 @@ open whether a user lost write access when
 - the server did not return an access level that may have held CurrentWrite
   (`access_unread`).
 
+With `access` in `--fail-on` the same holds for every right: any unread level,
+and any change that only the session's level shows, leave `access` open. While
+`shape` is in `--fail-on`, a missing `value_rank`, or a stated size in
+`array_dimensions` that the other file could not read, leaves `shape` open
+(`shape_unread`). `ArrayDimensions` is an optional attribute: missing in both
+files, it is no failed read. A state file of `run` has no array form at all
+and says so in a note instead.
+
 The files are still compared (`comparable` is true): `problems` names the
-cause and `undecided` the kind. A change that is certain makes the exit code
+cause and `undecided` the kinds. A change that is certain makes the exit code
 1, a lost `access_level` among them; without one it is 2. Usage
 errors and unreadable files are exit 2 too; `verify` exits 1 for those.
 

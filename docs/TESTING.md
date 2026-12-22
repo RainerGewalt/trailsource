@@ -202,6 +202,21 @@ Recorded controls:
   `user_context`; with the undecided loss counted as certain, or exit 2
   given before a certain change, `TestDiffFixtures` or
   `TestDiffLeavesUserRightsUndecided` fails.
+- From the server to the file: `cmd/trailsource/browse_server_test.go` runs
+  the command line against an OPC UA server in the test process. With
+  `truncated`, `skipped`, `max_depth` or the array form not carried from the
+  browse into the file, `TestBrowseWritesWhatItSaw` fails; with the
+  credentials of the endpoint kept,
+  `TestSnapshotLeavesOutCredentialsOfTheEndpoint`; with an unread array form
+  passed as no change, `TestFailedReadsAreNeitherChangeNorAllClear` and
+  `TestDiffLeavesUnreadShapeUndecided`; with an unreadable root variable not
+  listed, `TestUnreadableRootVariableIsNamed`; with the order of nested roots
+  ignored, `TestNestedRootsInAnotherOrderAreRefused`; with doubts about any
+  right ignored under `--fail-on access`,
+  `TestDiffLeavesEveryRightUndecidedOnRequest`; with server text printed
+  unquoted, `TestBrowseQuotesServerText` or `TestDiffQuotesEveryServerText`;
+  with the permissions of a replaced file reset or a link replaced,
+  `TestForceKeepsPermissionsAndRefusesLinks`.
 
 ## Commands
 
