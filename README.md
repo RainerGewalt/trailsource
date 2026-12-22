@@ -288,17 +288,15 @@ run `govulncheck` and fail on any vulnerability the code can reach. An older `go
 `GOTOOLCHAIN=auto` downloads 1.26.12 on first use; with
 `GOTOOLCHAIN=local` it stops with an error.
 
-Container image (linux/amd64, linux/arm64, runs as uid 10001, contains the
-OPC UA adapter only). The commands below use the image of 0.1.4 on the
-GitHub Container Registry, where the tags up to 0.1.4 stay. From 0.1.5 the
-image is published on Docker Hub; its location is announced with the
-release, in the release notes. Use that reference in place of
-`ghcr.io/rainergewalt/trailsource` (`docs/RELEASING.md`, "GHCR to Docker
-Hub"):
+Container image on Docker Hub (linux/amd64, linux/arm64, runs as uid 10001,
+contains the OPC UA adapter only). There is one tag per version and no
+`latest`; the release notes give the digest. The images up to 0.1.4 stay on
+the GitHub Container Registry and get no fixes (`docs/RELEASING.md`, "GHCR
+to Docker Hub"):
 
 ```sh
-docker pull ghcr.io/rainergewalt/trailsource:0.1.4
-docker run --rm ghcr.io/rainergewalt/trailsource:0.1.4 endpoints opc.tcp://<your-server>:4840
+docker pull docker.io/rainergewalt/trailsource:0.1.6
+docker run --rm docker.io/rainergewalt/trailsource:0.1.6 endpoints opc.tcp://<your-server>:4840
 ```
 
 Replace `<your-server>` with the host of your OPC UA server; the container
@@ -319,7 +317,7 @@ docker run --rm --read-only --user "$(id -u):$(id -g)" \
   -v "$PWD/configs/mapping:/config/mapping:ro" \
   -v "$PWD/pki:/pki" -v "$PWD/state:/state" -v "$PWD/journal:/journal" \
   -e TRAILSOURCE_OPCUA_USERNAME -e TRAILSOURCE_OPCUA_PASSWORD \
-  ghcr.io/rainergewalt/trailsource:0.1.4 run --config /config/trailsource.yaml
+  docker.io/rainergewalt/trailsource:0.1.6 run --config /config/trailsource.yaml
 ```
 
 TrailSource only reads from the server; `--read-only` also keeps the
