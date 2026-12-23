@@ -150,8 +150,13 @@ If every variable is reported as removed and added at once, look at the
 `namespace` lines at the end: some servers build the namespace URI from the
 host name, so the same project on another controller has another URI.
 TrailSource then sees other variables. A `note` says how many kept their path
-and got another node id, and names one of them. The same happens to single
-variables when a controller hands out numeric node ids anew.
+and got another node id, and names one of them.
+
+A controller that numbers its variables in order gives the old numbers to
+other variables when one is added. No node id disappears then, so there is no
+such note: `diff` lists every number that names another variable now, with
+`browse_path` from the old to the new one, and exits 1. A client that stored
+the numbers reads the other variable without an error.
 
 ## In an automated test
 
