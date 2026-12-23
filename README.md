@@ -7,8 +7,8 @@
 
 **Is the OPC UA interface still the one we agreed on?** After a controller
 or firmware update, a variable can be gone, have another data type, be an
-array instead of a single value, or no longer be writable. The server does
-not announce it, and the client that depends on it fails later.
+array instead of a single value, or no longer be readable or writable. The
+server does not announce it, and the client that depends on it fails later.
 
 TrailSource takes a read-only snapshot of a server's variables and compares
 it with a later one. A server that only renumbered its namespaces or lists
@@ -25,34 +25,48 @@ database.
 
 ## Try it without a server
 
-Two snapshots of a made-up extruder are in this repository and in every
-release archive, before and after a controller update:
+The program carries two snapshots of a made-up extruder, before and after a
+controller update:
 
 ```sh
-trailsource diff examples/interface-diff/before.json examples/interface-diff/after.json
+trailsource diff --example
 ```
 
 ```
-old  examples/interface-diff/before.json  sha256:1e5c4a2a50c9b1afc9956fab083b7e07ef98e940db9ee33d8c394422ef8a93f8
-new  examples/interface-diff/after.json  sha256:a177046790528ebd2fe661421c8c47d00911f71acea12dc4e7a73a6b4a03e651
+old  example: before.json  (taken 2026-06-15T08:00:00.000Z, 8 variables)
+new  example: after.json  (taken 2026-12-14T08:00:00.000Z, 8 variables)
+note the namespace urn:example:extruder moved from index 2 to 3: a client that stored node ids with ns=2 now reaches other nodes or none; with the namespace URI (nsu=...) they still fit
 
 - Plant.Extruder.OrderId                                       string nsu=urn:example:extruder;s=Plant.Extruder.OrderId
 + Plant.Extruder.BarrelZone02.TempActualC                      float64 nsu=urn:example:extruder;s=Plant.Extruder.BarrelZone02.TempActualC
-~ ns=3;s=Plant.Extruder.MeltPressureBar                        array_dimensions: "[]" -> "[4]" (shape)
-~ ns=3;s=Plant.Extruder.MeltPressureBar                        value_rank: "-1" -> "1" (shape)
-~ ns=3;s=Plant.Extruder.MeltTempC                              data_type: "float64" -> "float32" (changed)
-~ ns=3;s=Plant.Extruder.RecipeId                               access_level: "3" -> "1" (write_lost)
-~ ns=3;s=Plant.Extruder.RecipeId                               user_access_level: "3" -> "1" (write_lost)
+~ Plant.Extruder.MachineState                                  user_access_level: 1 r- -> 0 -- (read_lost) nsu=urn:example:extruder;s=Plant.Extruder.MachineState
+~ Plant.Extruder.MeltPressureBar                               array_dimensions: "[]" -> "[4]" (shape) nsu=urn:example:extruder;s=Plant.Extruder.MeltPressureBar
+~ Plant.Extruder.MeltPressureBar                               value_rank: "-1" -> "1" (shape) nsu=urn:example:extruder;s=Plant.Extruder.MeltPressureBar
+~ Plant.Extruder.MeltTempC                                     data_type: "float64" -> "float32" (changed) nsu=urn:example:extruder;s=Plant.Extruder.MeltTempC
+~ Plant.Extruder.RecipeId                                      access_level: 3 rw -> 1 r- (write_lost) nsu=urn:example:extruder;s=Plant.Extruder.RecipeId
+~ Plant.Extruder.RecipeId                                      user_access_level: 3 rw -> 1 r- (write_lost) nsu=urn:example:extruder;s=Plant.Extruder.RecipeId
 
-1 added, 1 removed, 1 changed, 2 shape, 2 write_lost, 0 access, 0 description; reason source.node_removed
-fails on: added,changed,removed,shape,write_lost
+1 added, 1 removed, 1 changed, 2 shape, 1 read_lost, 2 write_lost
+exit 1: added, changed, read_lost, removed, shape, write_lost
 ```
 
 `-` is gone, `+` is new, `~` has changed. `value_rank` from `-1` to `1` is a
-single value that became an array. The namespace also moved from index 2 to
-3 and the server lists its nodes in another order; neither is reported,
-because neither is a change. `RecipeId` can no longer be written
-(`write_lost`). The exit code is 1; `--fail-on` chooses what counts.
+single value that became an array. `MachineState` can no longer be read by
+this session (`read_lost`), `RecipeId` no longer be written by anyone
+(`write_lost`). The new namespace index is a `note` and no change: it only
+concerns clients that stored the index. That the server lists its nodes in
+another order is not mentioned at all. The exit code is 1; `--fail-on`
+chooses what counts. The two files are also in `examples/interface-diff`.
+
+From release 0.2.0 on, one line is enough, with Go or with Docker:
+
+```sh
+go run github.com/RainerGewalt/trailsource/cmd/trailsource@v0.2.0 diff --example
+docker run --rm docker.io/rainergewalt/trailsource:0.2.0 diff --example
+```
+
+Before that release, build it from a clone: `make build` writes
+`bin/trailsource`.
 
 ## Compare your own server
 
@@ -63,15 +77,16 @@ trailsource browse opc.tcp://<your-server>:4840 --snapshot-out after.json
 trailsource diff before.json after.json
 ```
 
-`browse` only reads. This short form opens an anonymous session without
+`browse` only reads. It also lists the server's namespaces and objects;
+`--root` with one of the node ids it shows limits the comparison to that
+part, usually the plant without the server's own nodes. This short form opens an anonymous session without
 encryption; for Sign, SignAndEncrypt or a login, put the settings in a file
 and use `browse --config`. `diff` works offline and exits 0 for no change, 1
 for a change and 2, with the reason, when the files do not allow an answer.
 [Compare two states of an OPC UA interface](docs/COMPARE_INTERFACES.md)
 covers secured servers, FAT and SAT, CI, and what a comparison cannot see.
 
-`diff` and `browse` with a server address are new in 0.2.0. Until it is
-released, build them from a clone: `make build` writes `bin/trailsource`.
+`diff` and `browse` with a server address are new in 0.2.0.
 
 ## Record continuously
 

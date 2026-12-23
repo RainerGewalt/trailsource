@@ -100,7 +100,7 @@
       "node_class": "Variable",
       "data_type": "string",
       "access_level": 1,
-      "user_access_level": 1,
+      "user_access_level": 0,
       "writable": false,
       "user_writable": false,
       "normalized_path": "nsu=urn:example:extruder;s=Plant/{urn:example:extruder}Extruder/{urn:example:extruder}MachineState",

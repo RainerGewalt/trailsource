@@ -242,26 +242,32 @@ root names another node after the server renumbers its namespaces, and the
 same root written in both forms counts as different roots.
 
 **Comparison.** Nodes are matched by NodeId in URI form, so a reordered
-server and a renumbered namespace are no change. Every change has a kind,
-and `--fail-on` (default `added,removed,changed,shape,write_lost`; an empty
-list is a usage error) names the kinds that make `diff` exit 1:
+server and a renumbered namespace are no change. Every change has a kind (an
+access level that lost both rights has two), and `--fail-on` (default
+`added,removed,changed,shape,read_lost,write_lost`; an empty list is a usage
+error) names the kinds that make `diff` exit 1:
 
 | Kind | Reported when |
 |---|---|
 | `added` / `removed` | the node is only in the new / only in the old file |
 | `changed` | `browse_name`, `browse_path`, `normalized_path`, `node_class` or `data_type` differ |
 | `shape` | `value_rank` or `array_dimensions` differ (both files must have read them, see Undecided) |
+| `read_lost` | `access_level` or `user_access_level` held CurrentRead (bit 0) and no longer does |
 | `write_lost` | `access_level` or `user_access_level` held CurrentWrite (bit 1) and no longer does |
-| `access` | any other difference of `access_level` or `user_access_level`; `--fail-on access` includes `write_lost` |
+| `access` | any other difference of `access_level` or `user_access_level`; `--fail-on access` includes `read_lost` and `write_lost` |
 | `description` | the description differs; listed, never fails |
 
 `--json` prints `diff` in the structure of `payload.diff`, both
 fingerprints, `reason_code` (the inventory reason codes, removed before
 changed before added; `source.node_changed` also for a diff of access
 levels or descriptions only, for which `run` writes no record because the
-fingerprint is the same), `namespaces` (`added`/`removed`
-URIs used by the items of only one file), `counts`, `fail_on`, `failed`,
-`undecided`, `problems` and `notes`.
+fingerprint is the same), `namespaces` (`added`/`removed`: URIs used by the
+items of only one file; `renumbered`: URIs used by both under another index,
+each with `uri`, `old_index` and `new_index`; no change and never a reason to
+fail), `counts` by kind (a change of two kinds counts in both), `fail_on`,
+`failed`, `undecided`, `problems` and `notes`. The fingerprints do not cover
+access levels, array forms and descriptions, so they can be equal although
+`diff` lists changes.
 
 **Comparability.** `diff` exits 2 and names the cause when the files
 cannot be compared: another `snapshot_version` or `fingerprint_version`,
@@ -280,13 +286,13 @@ below; the lifted causes stay in the notes.
 
 **Undecided.** `access_level` is a statement about the server,
 `user_access_level` one about the user of the session, whose name no file
-records. While `write_lost` is in `--fail-on`, `diff` therefore leaves it
-open whether a user lost write access when
+records. While `read_lost` or `write_lost` is in `--fail-on`, `diff` therefore
+leaves it open whether a user lost that right when
 
-- the sessions used another kind of login and the old one could write a
+- the sessions used another kind of login and the old one had the right for a
   variable of both files, or only the session lost the right and the two
   sessions are not both anonymous (`user_context`);
-- the server did not return an access level that may have held CurrentWrite
+- the server did not return an access level that may have held the right
   (`access_unread`).
 
 With `access` in `--fail-on` the same holds for every right: any unread level,
@@ -319,7 +325,9 @@ judgement. Typical effects on consumers:
 | `changed` `data_type` | typed consumers fail to decode or convert silently |
 | `shape`, scalar to array (`value_rank` -1 to 1) | typed consumers expect one value and get a list |
 | `changed` `browse_path` (rename or move) | bindings by path or name break; bindings by NodeId may survive |
+| `read_lost` | a reader gets an error (`BadNotReadable`, `BadUserAccessDenied`) instead of a value; so does a subscription |
 | `write_lost` | a writer fails; readers are unaffected |
+| another namespace index (a note, no change) | a client that stored `ns=<index>` reaches other nodes or none; bindings by URI survive |
 | `added` | usually harmless; a new value nobody records yet |
 | `description` | none for machines |
 

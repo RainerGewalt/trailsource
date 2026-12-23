@@ -44,9 +44,11 @@ func exampleFile(takenAt string, items ...snapshotfile.Item) *snapshotfile.File 
 
 // exampleFiles are an interface before and after a controller update: the
 // namespace moved from index 2 to 3 and the server lists its nodes in another
-// order (no change), and five things a consumer has to know about.
+// order (no change), and six things a consumer has to know about.
 func exampleFiles() map[string]*snapshotfile.File {
 	const r, rw = 1, 3
+	hidden := exampleItem(3, "MachineState", "string", r, -1, ud())
+	hidden.UserAccessLevel = 0
 	return map[string]*snapshotfile.File{
 		"before.json": exampleFile("2026-06-15T08:00:00.000Z",
 			exampleItem(2, "BarrelZone01.TempActualC", "float64", r, -1, ud()),
@@ -60,10 +62,10 @@ func exampleFiles() map[string]*snapshotfile.File {
 		),
 		"after.json": exampleFile("2026-12-14T08:00:00.000Z",
 			exampleItem(3, "ScrewSpeedRpm", "float64", r, -1, ud()),
-			exampleItem(3, "RecipeId", "string", r, -1, ud()),                  // no longer writable
-			exampleItem(3, "MeltTempC", "float32", r, -1, ud()),                // was float64
-			exampleItem(3, "MeltPressureBar", "float64", r, 1, ud(4)),          // was a scalar
-			exampleItem(3, "MachineState", "string", r, -1, ud()),              // OrderId is gone
+			exampleItem(3, "RecipeId", "string", r, -1, ud()),         // no longer writable
+			exampleItem(3, "MeltTempC", "float32", r, -1, ud()),       // was float64
+			exampleItem(3, "MeltPressureBar", "float64", r, 1, ud(4)), // was a scalar
+			hidden, // MachineState: this session may no longer read it; OrderId is gone
 			exampleItem(3, "BarrelZone02.TempActualC", "float64", r, -1, ud()), // new
 			exampleItem(3, "BarrelZone01.TempSetpointC", "float64", rw, -1, ud()),
 			exampleItem(3, "BarrelZone01.TempActualC", "float64", r, -1, ud()),
@@ -94,10 +96,18 @@ func TestInterfaceDiffExample(t *testing.T) {
 			t.Errorf("%s is not current (err %v); regenerate with TRAILSOURCE_UPDATE_DIFF_FIXTURES=1", name, err)
 		}
 	}
-	args := []string{"diff", exampleDir + "/before.json", exampleDir + "/after.json"}
-	stdout, stderr, code := runCLI(t, root, args...)
+	files, _, code := runCLI(t, root, "diff", exampleDir+"/before.json", exampleDir+"/after.json")
+	if code != 1 {
+		t.Fatalf("the files: exit %d", code)
+	}
+	// In an empty directory: the example is in the program.
+	args := []string{"diff", "--example"}
+	stdout, stderr, code := runCLI(t, t.TempDir(), args...)
 	if code != 1 || stderr != "" {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if want := strings.ReplaceAll(files, exampleDir+"/", "example: "); stdout != want {
+		t.Errorf("--example differs from the comparison of the files:\n%s", stdout)
 	}
 	for _, doc := range []string{"README.md", "docs/COMPARE_INTERFACES.md"} {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(doc)))

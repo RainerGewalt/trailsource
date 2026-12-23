@@ -2,27 +2,30 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	interfacediff "github.com/RainerGewalt/trailsource/examples/interface-diff"
 	"github.com/RainerGewalt/trailsource/internal/inventory"
 	"github.com/RainerGewalt/trailsource/internal/snapshotfile"
 	"github.com/RainerGewalt/trailsource/internal/status"
 )
 
 // defaultFailOn is the snapshot-test semantics of E-05: every difference from
-// the baseline fails, except descriptions and access levels that did not lose
-// write access.
-const defaultFailOn = "added,removed,changed,shape,write_lost"
+// the baseline fails, except descriptions and access levels that lost neither
+// read nor write access.
+const defaultFailOn = "added,removed,changed,shape,read_lost,write_lost"
 
-var failKinds = []string{snapshotfile.KindAdded, snapshotfile.KindRemoved, snapshotfile.KindChanged, snapshotfile.KindShape, snapshotfile.KindWriteLost, snapshotfile.KindAccess}
+var failKinds = []string{snapshotfile.KindAdded, snapshotfile.KindRemoved, snapshotfile.KindChanged, snapshotfile.KindShape, snapshotfile.KindReadLost, snapshotfile.KindWriteLost, snapshotfile.KindAccess}
 
 // diffOutput is the --json document of diff.
 type diffOutput struct {
@@ -48,15 +51,17 @@ func runDiff(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print the comparison as JSON")
-	failOn := fs.String("fail-on", defaultFailOn, "kinds of change that make diff exit 1: any of "+strings.Join(failKinds, ",")+"; access includes write_lost")
+	failOn := fs.String("fail-on", defaultFailOn, "kinds of change that make diff exit 1: any of "+strings.Join(failKinds, ",")+"; access includes read_lost and write_lost")
 	allowIncomplete := fs.Bool("allow-incomplete", false, "compare snapshots that are truncated or differ in depth, skipped lists or login, or lack access rights or array forms")
+	example := fs.Bool("example", false, "compare two built-in snapshots of a made-up machine instead of files; ends with exit status 1, as they differ")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, `usage: trailsource diff [--json] [--fail-on kinds] [--allow-incomplete] <old.json> <new.json>
+       trailsource diff --example
 
 Compare two TrailSource snapshot files of a live server (written by
 browse --snapshot-out; state files of run are read as well). Nodes are
 matched by NodeId with the namespace URI, so a reordered or renumbered
-server is no change.
+server is no change; a note names a namespace that moved to another index.
 
 Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 2 usage error, unreadable file, files that cannot be compared, or no such
@@ -67,9 +72,13 @@ rights or array form that could not be read)
 	}
 	files, err := parseInterleaved(fs, args)
 	if err != nil {
-		return 2
+		return usageExit(err)
 	}
-	if len(files) != 2 {
+	builtIn := map[string][]byte{}
+	if *example && len(files) == 0 {
+		files = []string{"example: before.json", "example: after.json"}
+		builtIn[files[0]], builtIn[files[1]] = interfacediff.Before, interfacediff.After
+	} else if *example || len(files) != 2 {
 		fs.Usage()
 		return 2
 	}
@@ -80,7 +89,11 @@ rights or array form that could not be read)
 	}
 	var loaded [2]*snapshotfile.File
 	for i, name := range files {
-		f, err := snapshotfile.Read(name)
+		read := snapshotfile.Read
+		if raw, is := builtIn[name]; is {
+			read = func(string) (*snapshotfile.File, error) { return snapshotfile.Parse(raw) }
+		}
+		f, err := read(name)
 		if err != nil {
 			fmt.Fprintf(stderr, "diff: %s: %v\n", safe(name), safe(err.Error()))
 			if *asJSON {
@@ -116,10 +129,17 @@ rights or array form that could not be read)
 	case len(open.Problems) > 0:
 		out.Problems, out.Undecided = open.Problems, open.Kinds
 	}
-	if open.AssumesSameUser {
-		out.Notes = append(out.Notes, "the files do not record the user name; that no user lost write access holds only if both logins were the same user")
+	if open.AssumesSameUser != "" {
+		out.Notes = append(out.Notes, "the files do not record the user name; that "+open.AssumesSameUser+" holds only if both logins were the same user")
 	}
 	res := snapshotfile.Compare(oldF, newF)
+	for _, n := range res.Namespaces.Renumbered {
+		out.Notes = append(out.Notes, fmt.Sprintf("the namespace %s moved from index %d to %d: a client that stored node ids with ns=%d now reaches other nodes or none; with the namespace URI (nsu=...) they still fit", n.URI, n.OldIndex, n.NewIndex, n.OldIndex))
+	}
+	if n := len(res.Rebound); n > 0 {
+		r := res.Rebound[0]
+		out.Notes = append(out.Notes, fmt.Sprintf("%d variable(s) listed as removed and added kept the path and got another node id, for example %s: %s -> %s", n, r.Path, r.Old, r.New))
+	}
 	if res.AccessUnread > 0 {
 		out.Notes = append(out.Notes, fmt.Sprintf("the access rights of %d variable(s) could not be read by at least one of the browses; changes there are not listed", res.AccessUnread))
 	}
@@ -146,7 +166,9 @@ rights or array form that could not be read)
 	out.Counts = map[string]int{snapshotfile.KindAdded: len(d.Added), snapshotfile.KindRemoved: len(d.Removed)}
 	changedNodes := map[string]bool{}
 	for _, c := range d.Changed {
-		out.Counts[snapshotfile.Kind(c)]++
+		for _, kind := range snapshotfile.Kinds(c) {
+			out.Counts[kind]++
+		}
 		changedNodes[c.NodeID] = true
 	}
 	if !d.Empty() {
@@ -160,8 +182,12 @@ rights or array form that could not be read)
 	if *asJSON {
 		writeJSON(stdout, out)
 	} else {
-		printDiff(stdout, out, files)
+		printDiff(stdout, out, files, loaded)
 	}
+	return out.exit()
+}
+
+func (out diffOutput) exit() int {
 	switch {
 	case len(out.Failed) > 0:
 		return 1
@@ -169,6 +195,15 @@ rights or array form that could not be read)
 		return 2
 	}
 	return 0
+}
+
+// usageExit is the exit status after an argument error: asking for the help
+// text is none.
+func usageExit(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	return 2
 }
 
 func parseFailOn(s string) ([]string, error) {
@@ -189,8 +224,10 @@ func parseFailOn(s string) ([]string, error) {
 		seen[k] = true
 		out = append(out, k)
 	}
-	if seen[snapshotfile.KindAccess] && !seen[snapshotfile.KindWriteLost] {
-		out = append(out, snapshotfile.KindWriteLost)
+	for _, k := range []string{snapshotfile.KindReadLost, snapshotfile.KindWriteLost} {
+		if seen[snapshotfile.KindAccess] && !seen[k] {
+			out = append(out, k)
+		}
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("--fail-on names no kind; an empty list would never fail (use %s)", strings.Join(failKinds, ","))
@@ -243,27 +280,45 @@ func writeJSON(w io.Writer, v any) {
 	fmt.Fprintln(w, b.String())
 }
 
-func printDiff(w io.Writer, out diffOutput, files []string) {
-	fmt.Fprintf(w, "old  %s  %s\n", safe(files[0]), safe(out.OldFingerprint))
-	fmt.Fprintf(w, "new  %s  %s\n", safe(files[1]), safe(out.NewFingerprint))
+func printDiff(w io.Writer, out diffOutput, files []string, loaded [2]*snapshotfile.File) {
+	for i, label := range []string{"old", "new"} {
+		fmt.Fprintf(w, "%s  %s  (taken %s, %d variables)\n", label, safe(files[i]), safe(loaded[i].TakenAt), len(loaded[i].Items))
+	}
 	for _, n := range out.Notes {
 		fmt.Fprintf(w, "note %s\n", safe(n))
 	}
-	defer func() {
-		for _, p := range out.Problems {
-			fmt.Fprintf(w, "undecided (%s): %s\n", p.Code, safe(p.Detail))
-		}
-	}()
 	d := out.Diff
-	if d.Empty() && len(out.Namespaces.Added) == 0 && len(out.Namespaces.Removed) == 0 {
-		if len(out.Undecided) > 0 {
-			fmt.Fprintln(w, "\nno change found")
-		} else {
-			fmt.Fprintln(w, "\nno change")
-		}
-		return
+	changed := !d.Empty() || len(out.Namespaces.Added)+len(out.Namespaces.Removed) > 0
+	switch {
+	case changed:
+		fmt.Fprintln(w)
+		printChanges(w, out, loaded[1])
+	case len(out.Undecided) > 0:
+		fmt.Fprintln(w, "\nno change found")
+	default:
+		fmt.Fprintln(w, "\nno change")
 	}
-	fmt.Fprintln(w)
+	for _, p := range out.Problems {
+		fmt.Fprintf(w, "undecided (%s): %s\n", p.Code, safe(p.Detail))
+	}
+	switch out.exit() {
+	case 1:
+		fmt.Fprintf(w, "exit 1: %s\n", strings.Join(out.Failed, ", "))
+	case 2:
+		fmt.Fprintf(w, "exit 2: undecided whether %s\n", strings.Join(out.Undecided, ", "))
+	default:
+		if changed {
+			fmt.Fprintf(w, "exit 0: none of these is in --fail-on %s\n", strings.Join(out.FailOn, ","))
+		}
+	}
+}
+
+func printChanges(w io.Writer, out diffOutput, newF *snapshotfile.File) {
+	d := out.Diff
+	byID := make(map[string]snapshotfile.Item, len(newF.Items)) // a change names the node as the new file does
+	for _, it := range newF.Items {
+		byID[it.NodeID] = it
+	}
 	for _, it := range d.Removed {
 		fmt.Fprintf(w, "- %-60s %s %s\n", safe(it.BrowsePath), safe(it.DataType), safe(it.Key()))
 	}
@@ -271,7 +326,12 @@ func printDiff(w io.Writer, out diffOutput, files []string) {
 		fmt.Fprintf(w, "+ %-60s %s %s\n", safe(it.BrowsePath), safe(it.DataType), safe(it.Key()))
 	}
 	for _, c := range d.Changed {
-		fmt.Fprintf(w, "~ %-60s %s: %q -> %q (%s)\n", safe(c.NodeID), c.Field, c.Old, c.New, snapshotfile.Kind(c))
+		it := byID[c.NodeID]
+		values := fmt.Sprintf("%q -> %q", c.Old, c.New)
+		if before, after, ok := snapshotfile.Levels(c); ok {
+			values = fmt.Sprintf("%d %s -> %d %s", before, snapshotfile.Rights(before), after, snapshotfile.Rights(after))
+		}
+		fmt.Fprintf(w, "~ %-60s %s: %s (%s) %s\n", safe(it.BrowsePath), c.Field, values, strings.Join(snapshotfile.Kinds(c), ","), safe(it.Key()))
 	}
 	for _, u := range out.Namespaces.Removed {
 		fmt.Fprintf(w, "- namespace %s\n", safe(u))
@@ -279,12 +339,13 @@ func printDiff(w io.Writer, out diffOutput, files []string) {
 	for _, u := range out.Namespaces.Added {
 		fmt.Fprintf(w, "+ namespace %s\n", safe(u))
 	}
-	fmt.Fprintf(w, "\n%d added, %d removed, %d changed, %d shape, %d write_lost, %d access, %d description; reason %s\n",
-		out.Counts[snapshotfile.KindAdded], out.Counts[snapshotfile.KindRemoved], out.Counts[snapshotfile.KindChanged],
-		out.Counts[snapshotfile.KindShape], out.Counts[snapshotfile.KindWriteLost], out.Counts[snapshotfile.KindAccess], out.Counts[snapshotfile.KindDescription], out.ReasonCode)
-	if len(out.Failed) > 0 {
-		fmt.Fprintf(w, "fails on: %s\n", strings.Join(out.Failed, ","))
+	var counts []string
+	for _, kind := range append(slices.Clone(failKinds), snapshotfile.KindDescription) {
+		if n := out.Counts[kind]; n > 0 {
+			counts = append(counts, fmt.Sprintf("%d %s", n, kind))
+		}
 	}
+	fmt.Fprintf(w, "\n%s\n", strings.Join(counts, ", "))
 }
 
 // safe quotes a string that comes from a server or a file when it holds

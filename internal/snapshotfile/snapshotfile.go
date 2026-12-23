@@ -403,36 +403,61 @@ const (
 	KindRemoved = "removed"
 	KindChanged = "changed"
 	KindShape   = "shape"
-	// KindWriteLost is an access level that no longer holds CurrentWrite;
-	// KindAccess is every other change of an access level.
+	// KindReadLost and KindWriteLost are an access level that no longer holds
+	// CurrentRead or CurrentWrite; KindAccess is every other change of one.
+	KindReadLost  = "read_lost"
 	KindWriteLost = "write_lost"
 	KindAccess    = "access"
 	// KindDescription is listed but never makes a comparison fail.
 	KindDescription = "description"
 )
 
-// Kind returns the kind of a changed field.
-func Kind(c inventory.Change) string {
+// Kinds returns the kinds of a changed field: one, except for an access level
+// that lost both rights.
+func Kinds(c inventory.Change) []string {
 	switch c.Field {
 	case FieldValueRank, FieldArrayDimensions:
-		return KindShape
+		return []string{KindShape}
 	case FieldAccessLevel, FieldUserAccessLevel:
-		if before, after := writes(c); before && !after {
-			return KindWriteLost
+		var out []string
+		if before, after, ok := Levels(c); ok {
+			for _, r := range rights {
+				if before&r.bit != 0 && after&r.bit == 0 {
+					out = append(out, r.lost)
+				}
+			}
 		}
-		return KindAccess
+		if len(out) == 0 {
+			out = []string{KindAccess}
+		}
+		return out
 	case "description":
-		return KindDescription
+		return []string{KindDescription}
 	default:
-		return KindChanged
+		return []string{KindChanged}
 	}
 }
 
-// Namespaces lists namespace URIs that only one of the files uses.
+// Namespaces lists namespace URIs that only one of the files uses, and those
+// that both use under another index.
 type Namespaces struct {
 	Added   []string `json:"added"`
 	Removed []string `json:"removed"`
+	// Renumbered is no change of the interface, since nodes are matched by
+	// URI. It matters to a client that stored the index.
+	Renumbered []Renumbered `json:"renumbered"`
 }
+
+// Renumbered is a namespace that has another index in the new file.
+type Renumbered struct {
+	URI      string `json:"uri"`
+	OldIndex uint16 `json:"old_index"`
+	NewIndex uint16 `json:"new_index"`
+}
+
+// Rebound is a variable that kept its browse path and got another NodeId: it
+// is in Diff as one removed and one added node.
+type Rebound struct{ Path, Old, New string }
 
 // Result is the comparison of two files.
 type Result struct {
@@ -447,6 +472,8 @@ type Result struct {
 	// WriteGained counts nodes with an access level that now holds
 	// CurrentWrite and did not before.
 	WriteGained int `json:"-"`
+	// Rebound lists the removed variables whose browse path an added one has.
+	Rebound []Rebound `json:"-"`
 	// DiagnosticsDiffer is set when the server's own diagnostics (sessions,
 	// subscriptions) differ. They are not part of Diff.
 	DiagnosticsDiffer bool `json:"-"`
@@ -498,7 +525,7 @@ func Compare(oldF, newF *File) Result {
 		if unread[c.NodeID+"\x00"+c.Field] {
 			continue
 		}
-		if before, after := writes(c); !before && after {
+		if before, after, ok := Levels(c); ok && before&currentWrite == 0 && after&currentWrite != 0 {
 			gained[c.NodeID] = true
 		}
 		kept = append(kept, c)
@@ -510,29 +537,56 @@ func Compare(oldF, newF *File) Result {
 		}
 		return d.Changed[i].NodeID < d.Changed[j].NodeID
 	})
-	oldNS, newNS := uris(oldItems), uris(newItems)
-	r := Result{Diff: d, Namespaces: Namespaces{Added: []string{}, Removed: []string{}}, ShapeUnread: shapeUnread, AccessUnread: accessUnread, WriteGained: len(gained),
+	oldNS, newNS := indexes(oldItems), indexes(newItems)
+	r := Result{Diff: d, Rebound: rebound(d), Namespaces: Namespaces{Added: []string{}, Removed: []string{}, Renumbered: []Renumbered{}}, ShapeUnread: shapeUnread, AccessUnread: accessUnread, WriteGained: len(gained),
 		DiagnosticsDiffer: !inventory.Compute(plain(oldDiagnostics), plain(newDiagnostics)).Empty()}
-	for u := range newNS {
-		if !oldNS[u] {
+	for u, now := range newNS {
+		was, both := oldNS[u]
+		switch {
+		case !both:
 			r.Namespaces.Added = append(r.Namespaces.Added, u)
+		case was != now:
+			r.Namespaces.Renumbered = append(r.Namespaces.Renumbered, Renumbered{URI: u, OldIndex: was, NewIndex: now})
 		}
 	}
 	for u := range oldNS {
-		if !newNS[u] {
+		if _, both := newNS[u]; !both {
 			r.Namespaces.Removed = append(r.Namespaces.Removed, u)
 		}
 	}
 	sort.Strings(r.Namespaces.Added)
 	sort.Strings(r.Namespaces.Removed)
+	sort.Slice(r.Namespaces.Renumbered, func(i, j int) bool { return r.Namespaces.Renumbered[i].URI < r.Namespaces.Renumbered[j].URI })
 	return r
 }
 
-func uris(items []Item) map[string]bool {
-	out := map[string]bool{}
+// rebound pairs removed and added variables by browse path. A path that
+// stands more than once on either side is left out: it names no pair.
+func rebound(d inventory.Diff) []Rebound {
+	byPath := func(items []inventory.Item) map[string][]string {
+		out := map[string][]string{}
+		for _, it := range items {
+			out[it.BrowsePath] = append(out[it.BrowsePath], it.Key())
+		}
+		return out
+	}
+	removed, added := byPath(d.Removed), byPath(d.Added)
+	var out []Rebound
+	for path, was := range removed {
+		if now := added[path]; len(was) == 1 && len(now) == 1 {
+			out = append(out, Rebound{Path: path, Old: was[0], New: now[0]})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+// indexes returns the index of every namespace URI that the items use.
+func indexes(items []Item) map[string]uint16 {
+	out := map[string]uint16{}
 	for _, it := range items {
-		if it.NamespaceURI != "" {
-			out[it.NamespaceURI] = true
+		if _, known := out[it.NamespaceURI]; it.NamespaceURI != "" && !known {
+			out[it.NamespaceURI] = it.NamespaceIndex
 		}
 	}
 	return out

@@ -9,22 +9,43 @@ import (
 	"github.com/RainerGewalt/trailsource/internal/inventory"
 )
 
-// currentWrite is the CurrentWrite bit of AccessLevel and UserAccessLevel
-// (OPC 10000-3, AccessLevelType).
+// right is a bit of AccessLevel and UserAccessLevel (OPC 10000-3,
+// AccessLevelType) whose loss is a kind of change of its own: a client that
+// used the right gets an error from then on.
+type right struct {
+	bit  uint8
+	lost string // kind of change
+	name string
+}
+
+var rights = []right{
+	{1 << 0, KindReadLost, "read"},   // CurrentRead
+	{1 << 1, KindWriteLost, "write"}, // CurrentWrite
+}
+
 const currentWrite = 1 << 1
 
-// writes reports whether a change of an access level had CurrentWrite before
-// and has it after. Both are false for every other field.
-func writes(c inventory.Change) (before, after bool) {
+// Rights writes the two rights of an access level in two characters, "rw",
+// "r-", "-w" or "--". The other bits (history, status, timestamp) are not in it.
+func Rights(level uint8) string {
+	out := []byte("--")
+	for i, r := range rights {
+		if level&r.bit != 0 {
+			out[i] = r.name[0]
+		}
+	}
+	return string(out)
+}
+
+// Levels returns both values of a changed access level; ok is false for every
+// other field.
+func Levels(c inventory.Change) (before, after uint8, ok bool) {
 	if c.Field != FieldAccessLevel && c.Field != FieldUserAccessLevel {
-		return false, false
+		return 0, 0, false
 	}
 	o, errO := strconv.ParseUint(c.Old, 10, 8)
 	n, errN := strconv.ParseUint(c.New, 10, 8)
-	if errO != nil || errN != nil {
-		return false, false
-	}
-	return o&currentWrite != 0, n&currentWrite != 0
+	return uint8(o), uint8(n), errO == nil && errN == nil
 }
 
 func accessOf(it Item, field string) uint8 {
@@ -43,14 +64,14 @@ func readAccess(f *File, it Item, field string) bool {
 	return !slices.Contains(it.AccessUnread, field)
 }
 
-// mayWrite reports whether a level had CurrentWrite as far as the file can
-// tell: an unread level may have had it, except that a session is never
-// allowed more than the server allows in general.
-func mayWrite(f *File, it Item, field string) bool {
+// mayHold reports whether a level had a right as far as the file can tell: an
+// unread level may have had it, except that a session is never allowed more
+// than the server allows in general.
+func mayHold(f *File, it Item, field string, bit uint8) bool {
 	if readAccess(f, it, field) {
-		return accessOf(it, field)&currentWrite != 0
+		return accessOf(it, field)&bit != 0
 	}
-	return field == FieldAccessLevel || mayWrite(f, it, FieldAccessLevel)
+	return field == FieldAccessLevel || mayHold(f, it, FieldAccessLevel, bit)
 }
 
 // Undecided is what two files leave open about the kinds of change that were
@@ -64,9 +85,9 @@ type Undecided struct {
 	// Unattributed counts, by kind, the listed changes that may come from
 	// another user rather than from the server.
 	Unattributed map[string]int
-	// AssumesSameUser is set when no change of a user's rights is seen, but
-	// only under the assumption that both logins were the same user.
-	AssumesSameUser bool
+	// AssumesSameUser says what holds only under the assumption that both
+	// logins were the same user; "" when nothing rests on it.
+	AssumesSameUser string
 }
 
 // anonymous is the one login that is the same user every time. Every other
@@ -92,34 +113,47 @@ func LeftOpen(oldF, newF *File, kinds []string) Undecided {
 		oldByKey[it.Key()] = it
 	}
 	out := Undecided{Unattributed: map[string]int{}}
-	open := map[string]bool{}
+	open, held, unreadLoss := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var unread, userOnly, noShape []string
-	common, userWrote := false, false
+	common := false
 	for _, it := range newItems {
 		prev, both := oldByKey[it.Key()]
 		if !both {
 			continue
 		}
 		common = true
-		userWrote = userWrote || mayWrite(oldF, prev, FieldUserAccessLevel)
-		listed := false
+		for _, r := range rights {
+			held[r.lost] = held[r.lost] || asked[r.lost] && mayHold(oldF, prev, FieldUserAccessLevel, r.bit)
+		}
+		doubt := false
 		for _, field := range []string{FieldAccessLevel, FieldUserAccessLevel} {
 			newRead := readAccess(newF, it, field)
 			if readAccess(oldF, prev, field) && newRead {
 				continue
 			}
-			// A loss is possible only if the level may have allowed writing
-			// before and is not known to allow it now.
-			loss := asked[KindWriteLost] && mayWrite(oldF, prev, field) && (!newRead || accessOf(it, field)&currentWrite == 0)
-			open[KindWriteLost] = open[KindWriteLost] || loss
-			open[KindAccess] = open[KindAccess] || asked[KindAccess]
-			if (loss || asked[KindAccess]) && !listed {
-				unread, listed = append(unread, it.BrowsePath), true
+			// A loss is possible only if the level may have held the right
+			// before and is not known to hold it now.
+			for _, r := range rights {
+				if asked[r.lost] && mayHold(oldF, prev, field, r.bit) && (!newRead || accessOf(it, field)&r.bit == 0) {
+					open[r.lost], unreadLoss[r.lost], doubt = true, true, true
+				}
+			}
+			if asked[KindAccess] {
+				open[KindAccess], doubt = true, true
 			}
 		}
-		if kind := userChange(oldF, prev, newF, it); asked[kind] {
+		if doubt {
+			unread = append(unread, it.BrowsePath)
+		}
+		counted := false
+		for _, kind := range userChange(oldF, prev, newF, it) {
+			if asked[kind] {
+				out.Unattributed[kind]++
+				counted = true
+			}
+		}
+		if counted {
 			userOnly = append(userOnly, it.BrowsePath)
-			out.Unattributed[kind]++
 		}
 		if asked[KindShape] && !oldF.FromState && !newF.FromState && shapeUnknown(prev, it) {
 			noShape = append(noShape, it.BrowsePath)
@@ -129,11 +163,12 @@ func LeftOpen(oldF, newF *File, kinds []string) Undecided {
 
 	a, b := oldF.Session, newF.Session
 	named := a != nil && b != nil
-	what, only := "a user lost write access", "only the session lost write access"
+	lossOpen, accessOpen := lostAccess(held) != "", asked[KindAccess] && common
+	what, only := "a user lost "+lostAccess(held), "only the session lost "+lostAccess(present(out.Unattributed))
+	assumed := "no user lost " + lostAccess(held)
 	if asked[KindAccess] {
-		what, only = "the rights of a user changed", "only the rights of the session changed"
+		what, only, assumed = "the rights of a user changed", "only the rights of the session changed", "the rights of a user did not change otherwise"
 	}
-	lossOpen, accessOpen := asked[KindWriteLost] && userWrote, asked[KindAccess] && common
 	switch {
 	case named && a.Auth == anonymous && b.Auth == anonymous:
 		out.Unattributed = map[string]int{} // the same user: a loss is a loss
@@ -143,17 +178,20 @@ func LeftOpen(oldF, newF *File, kinds []string) Undecided {
 			detail += "; " + only + " on " + some(userOnly)
 		}
 		out.Problems = append(out.Problems, Problem{Code: ProblemUserContext, Incomplete: true, Detail: detail})
-		open[KindWriteLost], open[KindAccess] = open[KindWriteLost] || lossOpen, open[KindAccess] || accessOpen
+		for kind, was := range held {
+			open[kind] = open[kind] || was
+		}
+		open[KindAccess] = open[KindAccess] || accessOpen
 	case len(userOnly) > 0:
 		out.Problems = append(out.Problems, Problem{Code: ProblemUserContext, Incomplete: true, Detail: only + ", and the files do not record which user it was, so another user may be the reason; if both were the same user, --allow-incomplete counts it: " + some(userOnly)})
 		for kind := range out.Unattributed {
 			open[kind] = true
 		}
-	default:
-		out.AssumesSameUser = lossOpen || accessOpen
+	case lossOpen || accessOpen:
+		out.AssumesSameUser = assumed
 	}
 	if len(unread) > 0 {
-		whether := "write access was lost"
+		whether := lostAccess(unreadLoss) + " was lost"
 		if asked[KindAccess] {
 			whether = "they changed"
 		}
@@ -171,22 +209,52 @@ func LeftOpen(oldF, newF *File, kinds []string) Undecided {
 	return out
 }
 
-// userChange returns the kind of a change that only the session's level
-// shows, or "" when there is none or the server's own level explains it.
-func userChange(oldF *File, prev Item, newF *File, it Item) string {
-	if !readAccess(oldF, prev, FieldUserAccessLevel) || !readAccess(newF, it, FieldUserAccessLevel) || prev.UserAccessLevel == it.UserAccessLevel {
+func present(counts map[string]int) map[string]bool {
+	out := map[string]bool{}
+	for kind, n := range counts {
+		out[kind] = n > 0
+	}
+	return out
+}
+
+// lostAccess names the rights whose loss is among the kinds: "read access",
+// "write access", "read or write access", or "" for none.
+func lostAccess(kinds map[string]bool) string {
+	var names []string
+	for _, r := range rights {
+		if kinds[r.lost] {
+			names = append(names, r.name)
+		}
+	}
+	if len(names) == 0 {
 		return ""
 	}
-	if lostWrite(oldF, prev, newF, it, FieldUserAccessLevel) {
-		if lostWrite(oldF, prev, newF, it, FieldAccessLevel) {
-			return ""
+	return strings.Join(names, " or ") + " access"
+}
+
+// userChange returns the kinds of a change that only the session's level
+// shows; none when there is no change or the server's own level explains it.
+func userChange(oldF *File, prev Item, newF *File, it Item) []string {
+	if !readAccess(oldF, prev, FieldUserAccessLevel) || !readAccess(newF, it, FieldUserAccessLevel) || prev.UserAccessLevel == it.UserAccessLevel {
+		return nil
+	}
+	var kinds []string
+	loss := false
+	for _, r := range rights {
+		if lost(oldF, prev, newF, it, FieldUserAccessLevel, r.bit) {
+			loss = true
+			if !lost(oldF, prev, newF, it, FieldAccessLevel, r.bit) {
+				kinds = append(kinds, r.lost)
+			}
 		}
-		return KindWriteLost
+	}
+	if loss {
+		return kinds
 	}
 	if readAccess(oldF, prev, FieldAccessLevel) && readAccess(newF, it, FieldAccessLevel) && prev.AccessLevel != it.AccessLevel {
-		return ""
+		return nil
 	}
-	return KindAccess
+	return []string{KindAccess}
 }
 
 // shapeUnknown reports whether a changed array form could go unseen. ValueRank
@@ -206,11 +274,11 @@ func shapeUnknown(prev, it Item) bool {
 	return prev.ArrayDimensions == nil && stated(it.ArrayDimensions) || it.ArrayDimensions == nil && stated(prev.ArrayDimensions)
 }
 
-// lostWrite reports whether both files read this level and it no longer holds
-// CurrentWrite.
-func lostWrite(oldF *File, prev Item, newF *File, it Item, field string) bool {
+// lost reports whether both files read this level and it no longer holds the
+// right.
+func lost(oldF *File, prev Item, newF *File, it Item, field string, bit uint8) bool {
 	return readAccess(oldF, prev, field) && readAccess(newF, it, field) &&
-		accessOf(prev, field)&currentWrite != 0 && accessOf(it, field)&currentWrite == 0
+		accessOf(prev, field)&bit != 0 && accessOf(it, field)&bit == 0
 }
 
 // some joins the first few names, so that a message stays readable.

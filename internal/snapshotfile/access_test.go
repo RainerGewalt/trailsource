@@ -1,28 +1,44 @@
 package snapshotfile
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/RainerGewalt/trailsource/internal/inventory"
 )
 
-// Only CurrentWrite decides; the history, status and timestamp bits do not.
+// Only CurrentRead and CurrentWrite decide; the history, status and timestamp
+// bits do not. A level can lose both rights at once.
 func TestKindOfAccessChanges(t *testing.T) {
 	for _, tc := range []struct {
 		field, old, new, want string
 	}{
 		{FieldAccessLevel, "3", "1", KindWriteLost},
 		{FieldUserAccessLevel, "3", "1", KindWriteLost},
-		{FieldAccessLevel, "3", "0", KindWriteLost},
+		{FieldAccessLevel, "3", "0", KindReadLost + "," + KindWriteLost},
+		{FieldAccessLevel, "1", "0", KindReadLost},
+		{FieldUserAccessLevel, "1", "0", KindReadLost},
+		{FieldAccessLevel, "3", "2", KindReadLost},  // write kept
+		{FieldAccessLevel, "1", "2", KindReadLost},  // write gained
+		{FieldAccessLevel, "5", "4", KindReadLost},  // HistoryRead is not CurrentRead
+		{FieldAccessLevel, "5", "1", KindAccess},    // history lost, read kept
+		{FieldAccessLevel, "0", "1", KindAccess},    // read gained
 		{FieldAccessLevel, "3", "5", KindWriteLost}, // history gained, write lost
 		{FieldAccessLevel, "7", "3", KindAccess},    // history lost, write kept
 		{FieldAccessLevel, "11", "3", KindAccess},   // HistoryWrite is not CurrentWrite
 		{FieldAccessLevel, "1", "3", KindAccess},
-		{FieldAccessLevel, "1", "0", KindAccess},
 		{"data_type", "3", "1", KindChanged},
 	} {
-		if got := Kind(inventory.Change{Field: tc.field, Old: tc.old, New: tc.new}); got != tc.want {
+		if got := strings.Join(Kinds(inventory.Change{Field: tc.field, Old: tc.old, New: tc.new}), ","); got != tc.want {
 			t.Errorf("%s %s -> %s: %s, want %s", tc.field, tc.old, tc.new, got, tc.want)
+		}
+	}
+}
+
+func TestRights(t *testing.T) {
+	for level, want := range map[uint8]string{0: "--", 1: "r-", 2: "-w", 3: "rw", 4: "--", 5: "r-", 8: "--", 0x7f: "rw"} {
+		if got := Rights(level); got != want {
+			t.Errorf("%d: %s, want %s", level, got, want)
 		}
 	}
 }

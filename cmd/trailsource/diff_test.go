@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,6 +154,19 @@ func fixtures() map[string]any {
 	writable.Fingerprint = inventory.Fingerprint(writable.Items)
 	out["state-writable.json"] = writable
 
+	// Read access: the server or only this session lost it, the latter also
+	// with a login; and a variable that may be written but not read.
+	out["read-lost.json"] = fixtureFile(withAccess(0, 0)...)
+	out["read-lost-user.json"] = fixtureFile(withAccess(1, 0)...)
+	out["read-lost-login.json"] = asUser(fixtureFile(withAccess(0, 0)...))
+	out["read-lost-login-user.json"] = asUser(fixtureFile(withAccess(1, 0)...))
+	out["write-only.json"] = fixtureFile(withAccess(2, 2)...)
+
+	// The server gave one variable another NodeId below the same path.
+	rebound := baseItems(2, plantURI)
+	rebound[1].NodeID = "ns=2;i=4711"
+	out["rebound.json"] = fixtureFile(rebound...)
+
 	desc := baseItems(2, plantURI)
 	desc[0].Description = "state machine of the line"
 	out["description.json"] = fixtureFile(desc...)
@@ -288,7 +302,17 @@ func TestDiffFixtures(t *testing.T) {
 		check  func(t *testing.T, out diffOutput)
 	}{
 		// (1) reorder and namespace renumbering are no change
-		{name: "reorder+renumber", args: []string{"base.json", "reordered-renumbered.json"}, code: 0},
+		{name: "reorder+renumber", args: []string{"base.json", "reordered-renumbered.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+			want := []snapshotfile.Renumbered{{URI: plantURI, OldIndex: 2, NewIndex: 3}}
+			if !out.Diff.Empty() || len(out.Counts) != 2 || !slices.Equal(out.Namespaces.Renumbered, want) || !strings.Contains(strings.Join(out.Notes, " "), "moved from index 2 to 3") {
+				t.Errorf("want no change, and the new index named: %+v %+v %v", out.Diff, out.Namespaces, out.Notes)
+			}
+		}},
+		{name: "another node id, same path", args: []string{"base.json", "rebound.json"}, code: 1, reason: "source.node_removed", check: func(t *testing.T, out diffOutput) {
+			if len(out.Diff.Added) != 1 || len(out.Diff.Removed) != 1 || !strings.Contains(strings.Join(out.Notes, " "), "MeltPressureBar: nsu="+plantURI+";s=Plant.Line01.Extruder01.MeltPressureBar -> nsu="+plantURI+";i=4711") {
+				t.Errorf("want both node ids in a note: %+v", out)
+			}
+		}},
 		{name: "identical", args: []string{"base.json", "base.json"}, code: 0},
 		// (2)
 		{name: "removed", args: []string{"base.json", "removed.json"}, code: 1, reason: "source.node_removed"},
@@ -313,6 +337,28 @@ func TestDiffFixtures(t *testing.T) {
 				t.Errorf("want write_lost only: %+v", out)
 			}
 		}},
+		{name: "read access lost", args: []string{"base.json", "read-lost.json"}, code: 1, fields: []string{"access_level", "user_access_level"}, check: func(t *testing.T, out diffOutput) {
+			if strings.Join(out.Failed, ",") != "read_lost" || out.Counts["read_lost"] != 2 || out.Counts["access"] != 0 {
+				t.Errorf("want read_lost only: %+v", out)
+			}
+		}},
+		{name: "read access lost by the session", args: []string{"base.json", "read-lost-user.json"}, code: 1, fields: []string{"user_access_level"}},
+		{name: "read access lost, write access kept", args: []string{"access.json", "write-only.json"}, code: 1, check: func(t *testing.T, out diffOutput) {
+			if strings.Join(out.Failed, ",") != "read_lost" {
+				t.Errorf("want read_lost only: %+v", out)
+			}
+		}},
+		{name: "both lost", args: []string{"access.json", "read-lost.json"}, code: 1, check: func(t *testing.T, out diffOutput) {
+			if strings.Join(out.Failed, ",") != "read_lost,write_lost" {
+				t.Errorf("want both kinds: %+v", out)
+			}
+		}},
+		{name: "both lost, only one asked", args: []string{"--fail-on", "read_lost", "access.json", "read-lost.json"}, code: 1},
+		{name: "read access gained", args: []string{"read-lost.json", "base.json"}, code: 0, fields: []string{"access_level", "user_access_level"}},
+		{name: "read access lost, not asked", args: []string{"--fail-on", "write_lost", "base.json", "read-lost.json"}, code: 0, fields: []string{"access_level", "user_access_level"}},
+		{name: "access includes read_lost", args: []string{"--fail-on", "access", "base.json", "read-lost.json"}, code: 1},
+		{name: "other login, server took read access", args: []string{"base.json", "read-lost-login.json"}, code: 1},
+		{name: "same kind of login, server took read access", args: []string{"login.json", "read-lost-login.json"}, code: 1},
 		{name: "write access lost by the session", args: []string{"access.json", "access-user.json"}, code: 1, fields: []string{"user_access_level"}},
 		{name: "write access lost, not asked", args: []string{"--fail-on", "added,removed", "access.json", "base.json"}, code: 0, fields: []string{"access_level", "user_access_level"}},
 		{name: "access includes write_lost", args: []string{"--fail-on", "access", "access.json", "base.json"}, code: 1},
@@ -322,7 +368,7 @@ func TestDiffFixtures(t *testing.T) {
 		// the same kind of login may still be another user: no loss seen is
 		// an assumption and says so
 		{name: "same kind of login, nothing lost", args: []string{"access-login.json", "access-login.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
-			if !strings.Contains(strings.Join(out.Notes, " "), "only if both logins were the same user") {
+			if !strings.Contains(strings.Join(out.Notes, " "), "that no user lost read or write access holds only if both logins were the same user") {
 				t.Errorf("want a note on the user: %v", out.Notes)
 			}
 		}},
@@ -332,6 +378,11 @@ func TestDiffFixtures(t *testing.T) {
 				t.Errorf("want removed failed and write_lost undecided: %+v", out)
 			}
 		}},
+		{name: "server took write access, unclear who lost read access", args: []string{"access-login.json", "read-lost-login-user.json"}, code: 1, check: func(t *testing.T, out diffOutput) {
+			if strings.Join(out.Failed, ",") != "write_lost" || strings.Join(out.Undecided, ",") != "read_lost" || len(out.Problems) != 1 {
+				t.Errorf("want write_lost failed and read_lost undecided: %+v", out)
+			}
+		}},
 		{name: "other login, rights not asked", args: []string{"--fail-on", "added,removed", "access.json", "access-login.json"}, code: 0},
 		{name: "unread rights, not asked", args: []string{"--fail-on", "added,removed", "access.json", "access-unread.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
 			if len(out.Diff.Changed) != 0 || !strings.Contains(strings.Join(out.Notes, " "), "access rights of 1 variable(s) could not be read") {
@@ -339,12 +390,12 @@ func TestDiffFixtures(t *testing.T) {
 			}
 		}},
 		// nothing to lose: the variable was never writable
-		{name: "unread rights, never writable", args: []string{"base.json", "access-unread.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+		{name: "unread rights, never writable", args: []string{"--fail-on", "write_lost", "base.json", "access-unread.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
 			if len(out.Diff.Changed) != 0 {
 				t.Errorf("want no change: %+v", out.Diff.Changed)
 			}
 		}},
-		{name: "unread user rights, never writable", args: []string{"access-unread-user.json", "access-unread-user.json"}, code: 0, check: func(t *testing.T, out diffOutput) {}},
+		{name: "unread user rights, never writable", args: []string{"--fail-on", "write_lost", "access-unread-user.json", "access-unread-user.json"}, code: 0, check: func(t *testing.T, out diffOutput) {}},
 		{name: "state file, server lost write access", args: []string{"state-writable.json", "base.json"}, code: 1, fields: []string{"access_level", "user_access_level"}},
 		// (6)
 		{name: "added only, not failing", args: []string{"--fail-on", "removed,changed", "base.json", "added.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
@@ -372,7 +423,7 @@ func TestDiffFixtures(t *testing.T) {
 			}
 		}},
 		// another login may see other nodes: compared, with a note
-		{name: "other login", args: []string{"base.json", "login.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+		{name: "other login", args: []string{"--fail-on", "added,removed,changed,shape", "base.json", "login.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
 			if !strings.Contains(strings.Join(out.Notes, " "), "the sessions differ (old anonymous None/None, new username None/None)") {
 				t.Errorf("want a note on the sessions: %v", out.Notes)
 			}
@@ -426,26 +477,32 @@ func TestDiffFixtures(t *testing.T) {
 func TestDiffLeavesUserRightsUndecided(t *testing.T) {
 	for _, c := range []struct {
 		old, new, problem string
+		undecided         string
+		says              string
 		changes, allowed  int // listed changes; exit code with --allow-incomplete
 	}{
-		{"access-login.json", "access-login-user.json", snapshotfile.ProblemUserContext, 1, 1}, // both by user name
-		{"access.json", "access-login.json", snapshotfile.ProblemUserContext, 0, 0},            // another kind of login
-		{"access.json", "access-login-user.json", snapshotfile.ProblemUserContext, 1, 1},
-		{"state-writable.json", "access-user.json", snapshotfile.ProblemUserContext, 1, 1}, // login not named
-		{"access.json", "access-unread.json", snapshotfile.ProblemAccessUnread, 0, 0},
-		{"access-unread.json", "access-unread.json", snapshotfile.ProblemAccessUnread, 0, 0},
+		{"access-login.json", "access-login-user.json", snapshotfile.ProblemUserContext, "write_lost", "only the session lost write access,", 1, 1}, // both by user name
+		{"login.json", "read-lost-login-user.json", snapshotfile.ProblemUserContext, "read_lost", "only the session lost read access,", 1, 1},
+		{"access.json", "access-login.json", snapshotfile.ProblemUserContext, "read_lost,write_lost", "whether a user lost read or write access;", 0, 0}, // another kind of login
+		{"base.json", "login.json", snapshotfile.ProblemUserContext, "read_lost", "whether a user lost read access;", 0, 0},
+		{"access.json", "access-login-user.json", snapshotfile.ProblemUserContext, "read_lost,write_lost", "only the session lost write access on ", 1, 1},
+		{"state-writable.json", "access-user.json", snapshotfile.ProblemUserContext, "write_lost", "", 1, 1}, // login not named
+		{"access.json", "access-unread.json", snapshotfile.ProblemAccessUnread, "read_lost,write_lost", "whether read or write access was lost:", 0, 0},
+		{"base.json", "access-unread.json", snapshotfile.ProblemAccessUnread, "read_lost", "whether read access was lost:", 0, 0},
+		{"access-unread.json", "access-unread.json", snapshotfile.ProblemAccessUnread, "read_lost,write_lost", "", 0, 0},
+		{"access-unread-user.json", "access-unread-user.json", snapshotfile.ProblemAccessUnread, "read_lost", "", 0, 0},
 	} {
 		t.Run(c.old+" "+c.new, func(t *testing.T) {
 			out, code := diffJSON(t, c.old, c.new)
-			if code != 2 || !out.Comparable || len(out.Failed) != 0 || strings.Join(out.Undecided, ",") != "write_lost" ||
-				len(out.Problems) != 1 || out.Problems[0].Code != c.problem {
+			if code != 2 || !out.Comparable || len(out.Failed) != 0 || strings.Join(out.Undecided, ",") != c.undecided ||
+				len(out.Problems) != 1 || out.Problems[0].Code != c.problem || !strings.Contains(out.Problems[0].Detail, c.says) {
 				t.Fatalf("exit %d, want 2 and undecided by %s: %+v", code, c.problem, out)
 			}
 			if out.Diff == nil || len(out.Diff.Changed) != c.changes {
 				t.Errorf("want %d listed change(s): %+v", c.changes, out.Diff)
 			}
 			text, _, code := diffRun(t, c.old, c.new)
-			if code != 2 || !strings.Contains(text, "undecided ("+c.problem+")") || strings.Contains(text, "fails on") || strings.Contains(text, "no change\n") {
+			if code != 2 || !strings.Contains(text, "undecided ("+c.problem+")") || !strings.Contains(text, "exit 2: undecided whether ") || strings.Contains(text, "exit 1") || strings.Contains(text, "no change\n") {
 				t.Errorf("exit %d, text output:\n%s", code, text)
 			}
 			out, code = diffJSON(t, "--allow-incomplete", c.old, c.new)
@@ -540,8 +597,10 @@ func TestDiffRefusesIncomparableFiles(t *testing.T) {
 
 func TestDiffUsageErrorsAreExit2(t *testing.T) {
 	for _, args := range [][]string{
+		{},
 		{"base.json"},
 		{"base.json", "base.json", "base.json"},
+		{"--example", "base.json", "base.json"},
 		{"--fail-on", "everything", "base.json", "base.json"},
 		{"--fail-on", "", "base.json", "removed.json"},
 		{"--fail-on", " , ", "base.json", "removed.json"},
@@ -571,7 +630,7 @@ func runDiffFiles(args ...string) (string, string, int) {
 // The text output uses the report's markers.
 func TestDiffTextOutput(t *testing.T) {
 	stdout, _, code := diffRun(t, "base.json", "added.json")
-	if code != 1 || !strings.Contains(stdout, "+ Plant.Line01.Extruder01.ScrewSpeedRpm") || !strings.Contains(stdout, "fails on: added") {
+	if code != 1 || !strings.Contains(stdout, "+ Plant.Line01.Extruder01.ScrewSpeedRpm") || !strings.HasSuffix(stdout, "\n1 added\nexit 1: added\n") {
 		t.Fatalf("exit %d:\n%s", code, stdout)
 	}
 	stdout, _, _ = diffRun(t, "base.json", "removed.json")
@@ -579,11 +638,19 @@ func TestDiffTextOutput(t *testing.T) {
 		t.Fatalf("removed:\n%s", stdout)
 	}
 	stdout, _, _ = diffRun(t, "base.json", "datatype.json")
-	if !strings.Contains(stdout, `~ ns=2;s=Plant.Line01.Extruder01.MeltTempC`) || !strings.Contains(stdout, `data_type: "Double" -> "Float" (changed)`) {
+	if !strings.Contains(stdout, `~ Plant.Line01.Extruder01.MeltTempC `) || !strings.Contains(stdout, `data_type: "Double" -> "Float" (changed) nsu=`+plantURI+`;s=Plant.Line01.Extruder01.MeltTempC`) {
 		t.Fatalf("changed:\n%s", stdout)
 	}
+	stdout, _, _ = diffRun(t, "access.json", "read-lost.json")
+	if !strings.Contains(stdout, `access_level: 3 rw -> 0 -- (read_lost,write_lost) nsu=`) || !strings.Contains(stdout, "\n2 read_lost, 2 write_lost\n") {
+		t.Fatalf("lost rights:\n%s", stdout)
+	}
+	stdout, _, code = diffRun(t, "base.json", "access.json")
+	if code != 0 || !strings.HasSuffix(stdout, "\n2 access\nexit 0: none of these is in --fail-on added,changed,read_lost,removed,shape,write_lost\n") {
+		t.Fatalf("a listed change that does not fail: exit %d\n%s", code, stdout)
+	}
 	stdout, _, code = diffRun(t, "base.json", "reordered-renumbered.json")
-	if code != 0 || !strings.Contains(stdout, "no change") {
+	if code != 0 || !strings.HasSuffix(stdout, "\n\nno change\n") || !strings.Contains(stdout, "note the namespace "+plantURI+" moved from index 2 to 3") {
 		t.Fatalf("no change: exit %d\n%s", code, stdout)
 	}
 }
@@ -721,19 +788,25 @@ func TestDiffLeavesEveryRightUndecidedOnRequest(t *testing.T) {
 	unread := func(it *snapshotfile.Item) {
 		it.UserAccessLevel, it.AccessUnread = 0, []string{snapshotfile.FieldUserAccessLevel}
 	}
+	level := func(access, user uint8) func(it *snapshotfile.Item) {
+		return func(it *snapshotfile.Item) { it.AccessLevel, it.UserAccessLevel = access, user }
+	}
 	anon, user := write("anonymous", same), write("username", same)
+	const withoutRead = "added,removed,changed,shape,write_lost"
 	for _, c := range []struct {
-		name           string
-		old, new       string
-		code, standard int // with --fail-on access and by default
+		name                 string
+		old, new             string
+		code, standard, less int // with --fail-on access, by default, and by default without read_lost
 	}{
-		{"same anonymous rights", anon, anon, 0, 0},
-		{"anonymous lost reading", anon, write("anonymous", hidden), 1, 0},
-		{"a user lost reading", user, write("username", hidden), 2, 0},
-		{"the server closed the variable", user, write("username", closed), 1, 0},
-		{"unread right that never allowed writing", anon, write("anonymous", unread), 2, 0},
-		{"unread in both", write("anonymous", unread), write("anonymous", unread), 2, 0},
-		{"another kind of login", anon, user, 2, 0},
+		{"same anonymous rights", anon, anon, 0, 0, 0},
+		{"anonymous lost reading", anon, write("anonymous", hidden), 1, 1, 0},
+		{"a user lost reading", user, write("username", hidden), 2, 2, 0},
+		{"the server closed the variable", user, write("username", closed), 1, 1, 0},
+		{"unread right that never allowed writing", anon, write("anonymous", unread), 2, 2, 0},
+		{"unread in both", write("anonymous", unread), write("anonymous", unread), 2, 2, 0},
+		{"another kind of login", anon, user, 2, 2, 0},
+		{"a user lost the history", write("username", level(5, 5)), write("username", level(5, 1)), 2, 0, 0},
+		{"the server gave a right to write", anon, write("anonymous", level(3, 3)), 1, 0, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			stdout, stderr, code := runDiffFiles("--fail-on", "access", c.old, c.new)
@@ -742,6 +815,9 @@ func TestDiffLeavesEveryRightUndecidedOnRequest(t *testing.T) {
 			}
 			if stdout, _, code := runDiffFiles(c.old, c.new); code != c.standard {
 				t.Errorf("default: exit %d, want %d\n%s", code, c.standard, stdout)
+			}
+			if stdout, _, code := runDiffFiles("--fail-on", withoutRead, c.old, c.new); code != c.less {
+				t.Errorf("without read_lost: exit %d, want %d\n%s", code, c.less, stdout)
 			}
 		})
 	}
