@@ -225,11 +225,20 @@ session      auth=anonymous policy=Basic256Sha256 mode=SignAndEncrypt server_uri
 roots        ns=3;s=Line1
 variables    412 (visited 530 nodes with 61 requests in 3.2s)
 fingerprint  sha256:...
+namespace    3 urn:example:plc (412 variables)
 
-  r  float64      Line1.Extruder.MeltPressure             ns=3;s=Line1.Extruder.MeltPressure
-  rw float64      Line1.Extruder.Zone1.Setpoint           ns=3;s=Line1.Extruder.Zone1.Setpoint
+objects below the root; --root <node id> browses one of them only:
+     410 variables in Line1.Extruder                            nsu=urn:example:plc;s=Line1.Extruder
+       2 variables in Line1.Conveyor                            nsu=urn:example:plc;s=Line1.Conveyor
+
+  r- float64      Line1.Extruder.MeltPressure             nsu=urn:example:plc;s=Line1.Extruder.MeltPressure
+  rw float64      Line1.Extruder.Zone1.Setpoint           nsu=urn:example:plc;s=Line1.Extruder.Zone1.Setpoint
   ...
 ```
+
+The first column shows the rights of this session: `rw`, `r-`, `-w`, `--`
+for neither, and `??` when the server did not return them. The adapter gets no
+values from a variable without `r`.
 
 This is exactly the browse the adapter does at start, without MQTT,
 journal or state files. Adjust until the list is the data you want:

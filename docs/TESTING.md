@@ -217,6 +217,27 @@ Recorded controls:
   unquoted, `TestBrowseQuotesServerText` or `TestDiffQuotesEveryServerText`;
   with the permissions of a replaced file reset or a link replaced,
   `TestForceKeepsPermissionsAndRefusesLinks`.
+- Read access: a client that reads or subscribes to a variable without
+  CurrentRead gets `BadNotReadable`, or `BadUserAccessDenied` when only its
+  session lost the right (checked with an asyncua 3.0.0 server and client;
+  the older asyncua 1.1.8 states the rights and does not enforce them).
+  `diff` used to list this as `access` and exit 0. With the loss counted as
+  `access` again, or `read_lost` taken out of the default,
+  `TestLostRightsOfARunningServer`, `TestDiffFixtures` and four more fail;
+  with a level that lost both rights given one kind only, `TestDiffFixtures`;
+  with the loss of a named user taken as certain, or no doubt raised by an
+  unread level or another kind of login, `TestDiffLeavesUserRightsUndecided`.
+- Namespace index and node id: with the new index not found or not named,
+  `TestLostRightsOfARunningServer` and `TestDiffFixtures` fail; with a
+  variable that kept its path under another node id not named,
+  `TestDiffFixtures`.
+- What `browse` prints: with `r` as the default for every variable, an unread
+  right shown as `--`, unread rights known only with `--snapshot-out`, or node
+  ids with the index, `TestBrowseShowsRights` fails; with the objects below
+  the root not listed, a `--root` that is no node id accepted, or an unknown
+  one without a hint, `TestBrowseLeadsToTheRoot`; with `--wait` ignored or
+  given up at the first refusal, `TestBrowseWaitsForTheServer`; with help
+  taken for an error, `TestHelpIsNoError`.
 
 ## Commands
 

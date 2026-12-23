@@ -2,9 +2,15 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
+	"regexp"
 	"time"
 )
+
+// nodeID is the written form of a NodeId: i=, s=, g= or b=, with a namespace
+// in front unless it is namespace 0.
+var nodeID = regexp.MustCompile(`^(ns=\d+;|nsu=[^;]+;)?[isgb]=.`)
 
 // BrowseMaxNodes is max_nodes of a browse without a configuration file. It is
 // above the default of a file because nothing is subscribed: the only cost of
@@ -36,6 +42,11 @@ func ForBrowse(t BrowseTarget) (*Config, error) {
 	}
 	if u.User != nil {
 		return nil, errors.New("the server address holds a user name or password; it would be written into the snapshot file. Use --config with source.auth: username")
+	}
+	for _, r := range t.Roots {
+		if !nodeID.MatchString(r) {
+			return nil, fmt.Errorf("--root %q is not a node id; it looks like nsu=<namespace URI>;s=<identifier> or i=85. Without --root, browse lists the server's objects with their node ids", r)
+		}
 	}
 	var c Config
 	c.Site, c.Line, c.Device = "browse", "browse", "browse"

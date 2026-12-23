@@ -126,9 +126,9 @@ func (c *accessClient) Read(ctx context.Context, req *ua.ReadRequest) (*ua.ReadR
 	return res, err
 }
 
-// The inventory records an unread access level as 0. On the snapshot path it
-// is named as unread, or diff would report a lost write access; run does not
-// ask and gets nothing new.
+// The inventory records an unread access level as 0. It is named as unread, or
+// diff would report a lost right and browse would show none. The records of
+// run do not carry it.
 func TestUnreadAccessLevelsAreNamed(t *testing.T) {
 	ids := []*ua.NodeID{ua.NewStringNodeID(1, "a"), ua.NewStringNodeID(1, "b")}
 	for _, shape := range []bool{true, false} {
@@ -136,10 +136,7 @@ func TestUnreadAccessLevelsAreNamed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := ""
-		if shape {
-			want = "access_level,user_access_level"
-		}
+		const want = "access_level,user_access_level"
 		if len(got[0].AccessUnread) != 0 || strings.Join(got[1].AccessUnread, ",") != want {
 			t.Errorf("shape %v: a %v, b %v, want %q", shape, got[0].AccessUnread, got[1].AccessUnread, want)
 		}

@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -65,7 +66,7 @@ Usage:
                                                       render a journal as a readable report
   trailsource endpoints [--json] [--timeout <d>] <opc.tcp://host:port/path>
                                                       list the server's endpoints and security modes
-  trailsource browse <opc.tcp://host:port/path> --snapshot-out <file> [--root <node id>]...
+  trailsource browse <opc.tcp://host:port/path> --snapshot-out <file> [--root <node id>]... [--wait <d>]
                                                       browse once (read-only) and write a snapshot for diff;
                                                       no configuration, no MQTT
   trailsource browse --config <file> [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force]
@@ -73,6 +74,7 @@ Usage:
                                                       --force replaces existing output files
   trailsource diff [--json] [--fail-on <kinds>] [--allow-incomplete] <old.json> <new.json>
                                                       compare two TrailSource snapshot files of a live server
+  trailsource diff --example                          the same with two built-in snapshots; needs no server
   trailsource gen-cert --uri <urn> [--host <name>]... [--pki <dir>]
                                                       create a client certificate for Sign/SignAndEncrypt
   trailsource config-version --config <f>             print config_version of a config file
@@ -118,7 +120,7 @@ func runCmd(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	path := fs.String("config", "", "path to the YAML configuration")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return usageExit(err)
 	}
 	if *path == "" {
 		fmt.Fprintln(os.Stderr, "run: --config is required")
@@ -141,7 +143,7 @@ func configVersionCmd(args []string) int {
 	fs := flag.NewFlagSet("config-version", flag.ContinueOnError)
 	path := fs.String("config", "", "path to the YAML configuration")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return usageExit(err)
 	}
 	if *path == "" {
 		fmt.Fprintln(os.Stderr, "config-version: --config is required")
@@ -174,7 +176,7 @@ func verifyCmd(args []string) int {
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	files, err := parseInterleaved(fs, args)
 	if err != nil {
-		return 2
+		return usageExit(err)
 	}
 	if len(files) == 0 {
 		fmt.Fprintln(os.Stderr, "verify: at least one journal file is required (use - for stdin)")
@@ -263,7 +265,7 @@ func reportCmd(args []string) int {
 	asJSON := fs.Bool("json", false, "print the report as JSON instead of text")
 	files, err := parseInterleaved(fs, args)
 	if err != nil {
-		return 2
+		return usageExit(err)
 	}
 	if len(files) != 1 {
 		fmt.Fprintln(os.Stderr, "report: exactly one journal file is required")
@@ -312,7 +314,7 @@ func endpointsCmd(args []string) int {
 	timeout := fs.Duration("timeout", 10*time.Second, "request timeout")
 	urls, err := parseInterleaved(fs, args)
 	if err != nil {
-		return 2
+		return usageExit(err)
 	}
 	if len(urls) != 1 || !strings.HasPrefix(urls[0], "opc.tcp://") {
 		fmt.Fprintln(os.Stderr, "endpoints: one opc.tcp:// URL is required")
@@ -359,12 +361,16 @@ func browseCmd(args []string) int {
 	maxDepth := fs.Int("max-depth", 0, "without --config: levels below the root (default 16)")
 	maxNodes := fs.Int("max-nodes", 0, fmt.Sprintf("without --config: stop after this many variables (default %d)", config.BrowseMaxNodes))
 	timeout := fs.Duration("timeout", 0, "without --config: limit for the whole browse (default 2m)")
+	wait := fs.Duration("wait", 0, "wait up to this long until the server answers, e.g. 60s for one that is still starting (default: do not wait)")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), `usage: trailsource browse <opc.tcp://host:port/path> [--root <node id>]... [--max-depth n] [--max-nodes n] [--timeout d] [options]
        trailsource browse --config <file> [options]
-options: [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force]
+options: [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force] [--wait d]
 
-Browse a server once and print what the adapter would see.
+Browse a server once and print what the adapter would see: its namespaces,
+its objects with the node ids that --root takes, and every variable with the
+rights of this session (r read, w write, - not allowed, ?? the server did not
+say).
 Read-only: the session only reads attributes and browses references; it
 never writes, calls methods or subscribes. No MQTT broker is contacted and
 no journal or state is written.
@@ -375,7 +381,7 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 	}
 	targets, err := parseInterleaved(fs, args)
 	if err != nil {
-		return 2
+		return usageExit(err)
 	}
 	var cfg *config.Config
 	switch {
@@ -412,6 +418,10 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 		}
 		fmt.Fprintln(os.Stderr, "browse: anonymous session without encryption; for Sign, SignAndEncrypt or a login use --config (docs/CONNECT_YOUR_SERVER.md)")
 	}
+	if *wait < 0 {
+		fmt.Fprintln(os.Stderr, "browse: --wait must not be negative")
+		return 2
+	}
 	raiseNodes, raiseDepth := "source.max_nodes", "source.max_depth"
 	if *path == "" {
 		raiseNodes, raiseDepth = "--max-nodes", "--max-depth"
@@ -434,12 +444,22 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	log.SetOutput(safeLines{os.Stderr})
+	if *wait > 0 {
+		if err := opcua.WaitForServer(ctx, opcua.WithoutUserInfo(cfg.Source.Endpoint), *wait); err != nil {
+			fmt.Fprintf(os.Stderr, "browse: --wait: %s\n", safe(err.Error()))
+			return 1
+		}
+	}
 	ins, err := opcua.InspectWith(ctx, cfg, opcua.InspectOptions{Snapshot: *snapshotOut != ""})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "browse: %s\n", safe(err.Error()))
 		var noSession *opcua.ConnectError
 		if *path == "" && errors.As(err, &noSession) {
 			fmt.Fprintf(os.Stderr, "browse: `trailsource endpoints %s` lists the security modes and logins the server accepts\n", cfg.Source.Endpoint)
+		}
+		var noRoot *opcua.RootError
+		if errors.As(err, &noRoot) {
+			fmt.Fprintln(os.Stderr, "browse: without a root, browse lists the server's namespaces and objects with their node ids")
 		}
 		return 1
 	}
@@ -493,20 +513,63 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 	if ins.Truncated {
 		fmt.Printf("truncated    yes: max_nodes=%d reached, raise it or narrow browse_roots\n", cfg.Source.MaxNodes)
 	}
-	fmt.Printf("fingerprint  %s\n\n", ins.Fingerprint)
-	writable := 0
+	fmt.Printf("fingerprint  %s\n", ins.Fingerprint)
+	printInspection(os.Stdout, ins)
+	return 0
+}
+
+// printInspection lists the namespaces, the objects below the roots and the
+// variables. Node ids are written with the namespace URI, as --root and
+// browse_roots should have them and as diff shows them.
+func printInspection(w io.Writer, ins *opcua.Inspection) {
+	inNamespace := map[uint16]int{}
 	for _, it := range ins.Items {
-		access := "r "
+		inNamespace[it.NamespaceIndex]++
+	}
+	for i, uri := range ins.Namespaces {
+		if n := inNamespace[uint16(i)]; n > 0 {
+			fmt.Fprintf(w, "namespace    %d %s (%d variables)\n", i, safe(uri), n)
+		}
+	}
+	const most = 20
+	if len(ins.Branches) > 0 {
+		fmt.Fprintln(w, "\nobjects below the root; --root <node id> browses one of them only:")
+		for i, b := range ins.Branches {
+			if i == most {
+				fmt.Fprintf(w, "  and %d more\n", len(ins.Branches)-most)
+				break
+			}
+			fmt.Fprintf(w, "  %6d variables in %-41s %s\n", b.Variables, safe(b.Path), safe(b.NodeID))
+		}
+	}
+	fmt.Fprintln(w)
+	writable, unreadable, unknown := 0, 0, 0
+	for _, it := range ins.Items {
+		rights := snapshotfile.Rights(it.UserAccessLevel)
+		switch {
+		case slices.Contains(ins.AccessUnread[it.NodeID], snapshotfile.FieldUserAccessLevel):
+			rights = "??"
+			unknown++
+		case rights[0] != 'r':
+			unreadable++
+		}
 		if it.UserWritable {
-			access = "rw"
 			writable++
 		}
-		fmt.Printf("  %-2s %-12s %-60s %s\n", access, safe(it.DataType), safe(it.BrowsePath), safe(it.NodeID))
+		fmt.Fprintf(w, "  %s %-12s %-60s %s\n", rights, safe(it.DataType), safe(it.BrowsePath), safe(it.Key()))
+	}
+	if writable+unreadable+unknown > 0 {
+		fmt.Fprintln(w)
 	}
 	if writable > 0 {
-		fmt.Printf("\n%d node(s) are writable for this session. TrailSource never writes; the access level is recorded so a reviewer can see it.\n", writable)
+		fmt.Fprintf(w, "%d node(s) are writable for this session. TrailSource never writes; the access level is recorded so a reviewer can see it.\n", writable)
 	}
-	return 0
+	if unreadable > 0 {
+		fmt.Fprintf(w, "%d node(s) cannot be read by this session (- in the first column).\n", unreadable)
+	}
+	if unknown > 0 {
+		fmt.Fprintf(w, "%d node(s) are marked ??: the server did not return the rights of this session.\n", unknown)
+	}
 }
 
 func genCertCmd(args []string) int {
@@ -517,7 +580,7 @@ func genCertCmd(args []string) int {
 	var hosts multiFlag
 	fs.Var(&hosts, "host", "DNS name or IP address for the certificate (repeatable)")
 	if _, err := parseInterleaved(fs, args); err != nil {
-		return 2
+		return usageExit(err)
 	}
 	if *uri == "" {
 		fmt.Fprintln(os.Stderr, "gen-cert: --uri is required")

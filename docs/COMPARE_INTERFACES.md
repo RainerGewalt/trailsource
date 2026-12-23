@@ -163,8 +163,8 @@ set -e
 go install github.com/RainerGewalt/trailsource/cmd/trailsource@v0.2.0
 export PATH="$PATH:$(go env GOPATH)/bin"
 
-./start-simulated-controller &   # your server
-trap 'kill $!' EXIT
+./start-simulated-controller & server=$!   # your server
+trap 'kill $server 2>/dev/null || true' EXIT
 
 trailsource browse opc.tcp://localhost:4840 --wait 60s \
   --root "nsu=urn:example:extruder;s=Plant" --snapshot-out current.json --force || exit 2

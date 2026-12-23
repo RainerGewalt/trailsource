@@ -3,13 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gopcua/opcua/id"
 	"github.com/gopcua/opcua/server"
@@ -26,6 +29,7 @@ const serverURI = "urn:example:plant"
 type plantSpace struct {
 	*server.NodeNameSpace
 	status map[string]ua.StatusCode
+	level  map[string]byte // access levels by "node/attribute"; 3 for all others
 }
 
 func (p *plantSpace) Attribute(n *ua.NodeID, a ua.AttributeID) *ua.DataValue {
@@ -41,6 +45,9 @@ func (p *plantSpace) Attribute(n *ua.NodeID, a ua.AttributeID) *ua.DataValue {
 	}
 	switch a {
 	case ua.AttributeIDAccessLevel, ua.AttributeIDUserAccessLevel:
+		if l, set := p.level[n.StringID()+"/"+strings.TrimPrefix(a.String(), "AttributeID")]; set {
+			return value(l)
+		}
 		return value(byte(3))
 	case ua.AttributeIDDataType:
 		return value(ua.NewNumericNodeID(0, id.Double))
@@ -62,6 +69,13 @@ func (p *plantSpace) Attribute(n *ua.NodeID, a ua.AttributeID) *ua.DataValue {
 // below Objects, with the variables Pressure, Temp and the extra ones below it.
 func startPlant(t *testing.T, uri string, status map[string]ua.StatusCode, extra ...string) string {
 	t.Helper()
+	return startPlantWith(t, uri, plantSpace{status: status}, nil, extra...)
+}
+
+// startPlantWith is startPlant with access levels, and with other namespaces
+// registered before the plant's.
+func startPlantWith(t *testing.T, uri string, answers plantSpace, before []string, extra ...string) string {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +83,9 @@ func startPlant(t *testing.T, uri string, status map[string]ua.StatusCode, extra
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
 	s := server.New(server.EnableSecurity("None", ua.MessageSecurityModeNone), server.EnableAuthMode(ua.UserTokenTypeAnonymous), server.EndPoint("127.0.0.1", port))
+	for _, other := range before {
+		server.NewNodeNameSpace(s, other)
+	}
 	ns := server.NewNodeNameSpace(s, uri)
 	plant := ns.AddNewVariableStringNode("Plant", 1.0)
 	for _, name := range append([]string{"Pressure", "Temp"}, extra...) {
@@ -81,7 +98,7 @@ func startPlant(t *testing.T, uri string, status map[string]ua.StatusCode, extra
 	std.Objects().AddRef(plant, id.HasComponent, true)
 	for i, n := range s.Namespaces() {
 		if n == server.NameSpace(ns) {
-			s.Namespaces()[i] = &plantSpace{NodeNameSpace: ns, status: status}
+			s.Namespaces()[i] = &plantSpace{NodeNameSpace: ns, status: answers.status, level: answers.level}
 		}
 	}
 	if err := s.Start(context.Background()); err != nil {
@@ -139,6 +156,157 @@ func TestBrowseWritesWhatItSaw(t *testing.T) {
 		if _, _, code := runDiffFiles(full, other); code != 2 {
 			t.Errorf("diff against an incomplete snapshot: exit %d, want 2", code)
 		}
+	}
+}
+
+// Rights taken away on a running server, from the server's answer to the exit
+// code of diff.
+func TestLostRightsOfARunningServer(t *testing.T) {
+	at := func(level map[string]byte, before ...string) string {
+		path, _, _ := snapshotOf(t, startPlantWith(t, serverURI, plantSpace{level: level}, before), "--root", plantRoot)
+		return path
+	}
+	open := at(nil)
+	closed := map[string]byte{"Temp/AccessLevel": 0, "Temp/UserAccessLevel": 0}
+	for _, c := range []struct {
+		name     string
+		old, new string
+		code     int
+		want     string
+	}{
+		{"nobody may read or write", open, at(closed), 1, "exit 1: read_lost, write_lost"},
+		{"this session may not read", open, at(map[string]byte{"Temp/UserAccessLevel": 2}), 1, "exit 1: read_lost"},
+		{"this session may not write", open, at(map[string]byte{"Temp/UserAccessLevel": 1}), 1, "exit 1: write_lost"},
+		{"the rights are back", at(closed), open, 0, "exit 0: none of these is in --fail-on"},
+		{"another index", open, at(nil, "urn:example:options"), 0, "\n\nno change\n"},
+		{"another index and no right to read", open, at(closed, "urn:example:options"), 1, "exit 1: read_lost, write_lost"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stdout, stderr, code := runDiffFiles(c.old, c.new)
+			if code != c.code || !strings.Contains(stdout, c.want) {
+				t.Errorf("exit %d, want %d and %q:\n%s%s", code, c.code, c.want, stdout, stderr)
+			}
+			moved := strings.Contains(stdout, "note the namespace "+serverURI+" moved from index 1 to 2")
+			if moved != strings.HasPrefix(c.name, "another index") {
+				t.Errorf("namespace note %t:\n%s", moved, stdout)
+			}
+		})
+	}
+}
+
+// The list shows the rights the session has, not a guess: a variable without
+// a right is no "r", and one whose rights the server did not return is no
+// "--". With and without a snapshot, in text and in --json.
+func TestBrowseShowsRights(t *testing.T) {
+	addr := startPlantWith(t, serverURI, plantSpace{
+		status: map[string]ua.StatusCode{"Hidden/UserAccessLevel": ua.StatusBadInternalError},
+		level: map[string]byte{"Temp/UserAccessLevel": 1, "Pressure/UserAccessLevel": 0, "Order/UserAccessLevel": 2,
+			"History/UserAccessLevel": 4},
+	}, []string{"urn:example:options"}, "Order", "Hidden", "History")
+	for _, more := range [][]string{nil, {"--snapshot-out", filepath.Join(t.TempDir(), "s.json")}} {
+		stdout, stderr, code := runCLI(t, ".", append([]string{"browse", addr, "--root", plantRoot}, more...)...)
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr)
+		}
+		for name, rights := range map[string]string{"Plant": "rw", "Plant.Temp": "r-", "Plant.Pressure": "--", "Plant.Order": "-w", "Plant.Hidden": "??", "Plant.History": "--"} {
+			node := name[strings.LastIndex(name, ".")+1:]
+			found := false
+			for _, line := range strings.Split(stdout, "\n") {
+				f := strings.Fields(line)
+				found = found || len(f) == 4 && f[0] == rights && f[2] == name && f[3] == "nsu="+serverURI+";s="+node
+			}
+			if !found {
+				t.Errorf("no line with %s for %s:\n%s", rights, name, stdout)
+			}
+		}
+		for _, want := range []string{"namespace    2 " + serverURI + " (6 variables)", "2 node(s) are writable", "3 node(s) cannot be read by this session", "1 node(s) are marked ??"} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("want %q:\n%s", want, stdout)
+			}
+		}
+	}
+	stdout, _, _ := runCLI(t, ".", "browse", addr, "--root", plantRoot, "--json")
+	var doc struct {
+		Unread map[string][]string `json:"access_unread"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil || len(doc.Unread) != 1 || !slices.Equal(doc.Unread["ns=2;s=Hidden"], []string{snapshotfile.FieldUserAccessLevel}) {
+		t.Errorf("--json: %v %v", err, doc.Unread)
+	}
+}
+
+// Someone who does not know the server yet finds the node id for --root in
+// the output, and a wrong --root says where to look.
+func TestBrowseLeadsToTheRoot(t *testing.T) {
+	addr := startPlant(t, serverURI, nil)
+	stdout, stderr, code := runCLI(t, ".", "browse", addr, "--root", "i=84", "--max-depth", "3")
+	if code != 0 || !strings.Contains(stdout, "objects below the root; --root <node id> browses one of them only:") ||
+		!regexp.MustCompile(`(?m)^ +\d+ variables in Root\.Objects +i=85$`).MatchString(stdout) {
+		t.Errorf("exit %d:\n%s%s", code, stdout, stderr)
+	}
+	for _, c := range []struct {
+		root string
+		code int
+		want string
+	}{
+		{"Plant", 2, `--root "Plant" is not a node id; it looks like nsu=`},
+		{"nsu=" + serverURI + ";s=Plan", 1, "without a root, browse lists the server's namespaces and objects"},
+		{"nsu=urn:example:plan;s=Plant", 1, "without a root, browse lists the server's namespaces and objects"},
+	} {
+		if _, stderr, code := runCLI(t, ".", "browse", addr, "--root", c.root); code != c.code || !strings.Contains(stderr, c.want) {
+			t.Errorf("--root %s: exit %d\n%s", c.root, code, stderr)
+		}
+	}
+}
+
+// --wait bridges the start of a server and gives up after the limit.
+func TestBrowseWaitsForTheServer(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	free := "opc.tcp://" + l.Addr().String()
+	l.Close()
+	started := time.Now()
+	_, stderr, code := runCLI(t, ".", "browse", free, "--wait", "1500ms")
+	if took := time.Since(started); code != 1 || !strings.Contains(stderr, "browse: --wait: no answer within 1.5s") || took < 400*time.Millisecond || took > 10*time.Second {
+		t.Errorf("nobody there: exit %d after %s\n%s", code, took, stderr)
+	}
+	if _, stderr, code := runCLI(t, ".", "browse", free, "--wait", "-1s"); code != 2 {
+		t.Errorf("negative: exit %d\n%s", code, stderr)
+	}
+
+	// A server that is up after the first attempt: the port refuses first.
+	addr := startPlant(t, serverURI, nil)
+	late, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := make(chan struct{})
+	go func() {
+		c, err := late.Accept() // the first attempt ends without an answer
+		if err == nil {
+			c.Close()
+		}
+		close(refused)
+		for {
+			c, err := late.Accept()
+			if err != nil {
+				return
+			}
+			up, err := net.Dial("tcp", strings.TrimPrefix(addr, "opc.tcp://"))
+			if err != nil {
+				c.Close()
+				return
+			}
+			go func() { _, _ = io.Copy(up, c); up.Close() }()
+			go func() { _, _ = io.Copy(c, up); c.Close() }()
+		}
+	}()
+	defer late.Close()
+	stdout, stderr, code := runCLI(t, ".", "browse", "opc.tcp://"+late.Addr().String(), "--wait", "20s", "--root", plantRoot)
+	<-refused
+	if code != 0 || !strings.Contains(stdout, "variables    3 ") {
+		t.Errorf("a server that starts late: exit %d\n%s%s", code, stdout, stderr)
 	}
 }
 

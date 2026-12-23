@@ -28,10 +28,9 @@ type VariableNode struct {
 	ArrayDimensions *[]uint32
 	// AccessUnread names the access attributes the server did not return
 	// ("access_level", "user_access_level"); Item then holds 0 for them.
-	// Filled only with BrowseOptions.Shape, like the two above.
 	AccessUnread []string
 	// ShapeUnread names the array attributes the server failed to return.
-	// Like AccessUnread, it is filled on the snapshot path only.
+	// Filled only with BrowseOptions.Shape, like the first two.
 	ShapeUnread []string
 }
 
@@ -60,7 +59,23 @@ type BrowseResult struct {
 	// vanished during the browse is not listed: it is simply no longer part of
 	// the address space.
 	Skipped []string
+	// Branches are the objects directly below the roots with the variables
+	// found in them, in the order of the walk.
+	Branches []Branch
 }
+
+// Branch is an object directly below a browse root.
+type Branch struct {
+	NodeID    string // in URI form, as --root takes it
+	Path      string
+	Variables int
+}
+
+// RootError says that a browse root does not name a node of the server.
+type RootError struct{ Err error }
+
+func (e *RootError) Error() string { return e.Err.Error() }
+func (e *RootError) Unwrap() error { return e.Err }
 
 // BrowseVariables walks the address space from each root along HasComponent,
 // Organizes and HasProperty references and returns all Variable nodes sorted
@@ -107,8 +122,8 @@ type varAttrs struct {
 	DataType        string
 	ValueRank       *int32    // only when shape attributes were requested
 	ArrayDimensions *[]uint32 // only when shape attributes were requested; empty list = read, none given
-	AccessUnread    []string  // only when shape attributes were requested
-	ShapeUnread     []string  // only when shape attributes were requested
+	AccessUnread    []string
+	ShapeUnread     []string // only when shape attributes were requested
 }
 
 // addressSpace is what the walker needs from a session. sessionSpace
@@ -149,7 +164,11 @@ func browseTree(ctx context.Context, as addressSpace, roots []*ua.NodeID, maxDep
 		w.visited[key] = true
 		ref, err := as.Describe(ctx, root)
 		if err != nil {
-			return BrowseResult{}, fmt.Errorf("browse root %s unreadable: %w", key, err)
+			err = fmt.Errorf("browse root %s unreadable: %w", key, err)
+			if gone(err) {
+				err = &RootError{Err: err}
+			}
+			return BrowseResult{}, err
 		}
 		var attrs varAttrs
 		if ref.Class == ua.NodeClassVariable {
@@ -192,7 +211,7 @@ func browseTree(ctx context.Context, as addressSpace, roots []*ua.NodeID, maxDep
 	if c, isCounter := as.(interface{ requestCount() int }); isCounter {
 		requests = c.requestCount()
 	}
-	return BrowseResult{Nodes: out, Truncated: w.truncated, DepthLimited: w.depthLimited, Visited: len(w.visited), Requests: requests, Skipped: w.skippedPaths()}, nil
+	return BrowseResult{Nodes: out, Truncated: w.truncated, DepthLimited: w.depthLimited, Visited: len(w.visited), Requests: requests, Skipped: w.skippedPaths(), Branches: w.branches}, nil
 }
 
 // skippedPaths returns the sorted, de-duplicated paths of nodes the session
@@ -230,6 +249,7 @@ type walker struct {
 	visited    map[string]bool
 	namespaces []string
 	out        []VariableNode
+	branches   []Branch
 	truncated  bool
 	// depthLimited is set when a node was entered at maxDepth, whose children
 	// are never asked for.
@@ -373,8 +393,12 @@ func (w *walker) enter(ctx context.Context, ref nodeRef, parentPath, parentNorm 
 		if grandkids != nil {
 			next = grandkids[i]
 		}
+		before := len(w.out)
 		if err := w.enter(ctx, k, path, norm, childLevel, a, next); err != nil {
 			return err
+		}
+		if n := len(w.out) - before; level == 0 && n > 0 && k.Class != ua.NodeClassVariable {
+			w.branches = append(w.branches, Branch{NodeID: inventory.NormalizeNodeID(key, w.uri(k.ID.Namespace())), Path: w.pathOf[key], Variables: n})
 		}
 		if w.truncated {
 			return nil
@@ -702,6 +726,15 @@ func (s *sessionSpace) readChunk(ctx context.Context, ids []*ua.NodeID, out []va
 				log.Printf("browse: node=%s data type unreadable (%s), recorded without data type", ids[i], StatusName(r[3].Status))
 			}
 		}
+		// The inventory records an unread access level as 0, which reads
+		// like "no access": name it, so that nobody takes a failed read for
+		// a missing right.
+		if a.AccessLevel == nil {
+			a.AccessUnread = append(a.AccessUnread, snapshotfile.FieldAccessLevel)
+		}
+		if a.UserAccessLevel == nil {
+			a.AccessUnread = append(a.AccessUnread, snapshotfile.FieldUserAccessLevel)
+		}
 		if s.shape {
 			a.ValueRank, a.ArrayDimensions = shapeOf(r[4], r[5])
 			if a.ValueRank == nil {
@@ -711,15 +744,6 @@ func (s *sessionSpace) readChunk(ctx context.Context, ids []*ua.NodeID, out []va
 			// variable does not have it. Everything else is a failed read.
 			if a.ArrayDimensions == nil && (r[5] == nil || r[5].Status != ua.StatusBadAttributeIDInvalid) {
 				a.ShapeUnread = append(a.ShapeUnread, snapshotfile.FieldArrayDimensions)
-			}
-			// The inventory records an unread access level as 0, which reads
-			// like "no access": name it, so that diff does not take a failed
-			// read for a lost right.
-			if a.AccessLevel == nil {
-				a.AccessUnread = append(a.AccessUnread, snapshotfile.FieldAccessLevel)
-			}
-			if a.UserAccessLevel == nil {
-				a.AccessUnread = append(a.AccessUnread, snapshotfile.FieldUserAccessLevel)
 			}
 			// Snapshot path only: a node whose attributes the session may not
 			// read, or whose data type the server failed to return, is still

@@ -11,8 +11,8 @@ Keep a Changelog; versions follow Semantic Versioning.
   server without a broker: nodes matched by NodeId with the namespace URI,
   so a reordered or renumbered server is no change; text output with `+`,
   `-`, `~` or `--json`; `--fail-on` chooses which kinds of change
-  (`added`, `removed`, `changed`, `shape`, `write_lost`, `access`; default
-  all but `access`) make it exit 1; exit 2 when the files
+  (`added`, `removed`, `changed`, `shape`, `read_lost`, `write_lost`,
+  `access`; default all but `access`) make it exit 1; exit 2 when the files
   cannot be compared (truncated, another `max_depth` that a browse
   reached, different skipped nodes, other browse roots, other format
   versions, a fingerprint that does not match the items), with the cause
@@ -20,22 +20,35 @@ Keep a Changelog; versions follow Semantic Versioning.
   different skipped lists. The server's diagnostics object
   (`Server.ServerDiagnostics`), which holds nodes per connected client, is
   not compared. A note names sessions that differ in login or security.
-  Lost write access (`write_lost`) fails by default when the server took it
-  from the variable, or from an anonymous session. With a login by user name
+  Lost read or write access (`read_lost`, `write_lost`) fails by default when
+  the server took it from the variable, or from an anonymous session. With a login by user name
   it is `undecided` whether another user is the reason, since no file records
   the name, and likewise when the server did not return the rights
   (`access_unread`, recorded per variable): exit 2 unless a certain change
   makes it 1. The same goes for an array form that could not be read
-  (`shape_unread`). A new right to write is listed with a note.
+  (`shape_unread`). A new right to write is listed with a note. A namespace
+  that moved to another index is no change and is named in a note and in
+  `--json` (`namespaces.renumbered`), for clients that stored the index; so
+  are variables that kept their path and got another node id. The last line
+  names the exit code and its cause.
   State files of `run` are accepted as input.
 - `trailsource browse <opc.tcp://...> --snapshot-out <file>` takes a
   snapshot without a configuration file: an anonymous session without
   encryption, with `--root`, `--max-depth`, `--max-nodes` (default 10000)
   and `--timeout`. It takes no password; an address that holds one is
   refused. `--config` stays the way to a secured session or a login.
-- `examples/interface-diff`: two snapshots to try `diff` without a server,
-  in the repository and in the release archives, and the guide
-  `docs/COMPARE_INTERFACES.md`.
+- `trailsource diff --example` compares two snapshots of a made-up machine
+  that are part of the program, so the first try needs no server and no file.
+  They are also in `examples/interface-diff`, in the repository and in the
+  release archives. Guide: `docs/COMPARE_INTERFACES.md`.
+- `browse --wait <d>` waits until the server answers, without a session, for
+  a server that is still starting.
+- `browse` lists the namespaces in use and the objects below the root with
+  the node ids that `--root` takes. A `--root` that is no node id is refused
+  with an example of the form; one that the server does not know leads to
+  that list.
+- `browse --json` names the access levels the server did not return
+  (`access_unread`); the items hold 0 for them.
 - `trailsource browse --snapshot-out <file>` writes that snapshot file
   (`snapshot_version: 1`, described in `docs/RECORD_MAPPING.md`). It adds
   the array form of every variable (`value_rank`, `array_dimensions`),
@@ -52,6 +65,11 @@ Keep a Changelog; versions follow Semantic Versioning.
   same requests as before.
 - `configs/browse-minimal.yaml`: the four values `browse --config` needs.
 - `browse` refuses arguments it does not know; it used to ignore them.
+- `browse` shows the rights of the session as `rw`, `r-`, `-w`, `--`, or `??`
+  when the server did not return them. Until now every variable without
+  write access was shown as `r`, also one that cannot be read. Node ids are
+  printed with the namespace URI, as `browse_roots` should have them.
+- `--help` exits 0 for every command.
 
 - Release archives carry the full licence texts of every module linked
   into the binary and of the Go standard library in

@@ -29,7 +29,12 @@ type Inspection struct {
 	Requests    int              `json:"requests"`
 	Took        string           `json:"took"`
 	Items       []inventory.Item `json:"items"`
+	// AccessUnread names, by NodeId, the access levels the server did not
+	// return; Items hold 0 for them, which says nothing about the rights.
+	AccessUnread map[string][]string `json:"access_unread,omitempty"`
 
+	// Branches are the objects directly below the roots.
+	Branches []Branch `json:"-"`
 	// Skipped lists the browse paths this browse could not read or browse.
 	// Filled only by InspectWith with Snapshot set; not part of the browse
 	// --json output, which stays as in 0.1.5.
@@ -49,7 +54,6 @@ type Inspection struct {
 type Shape struct {
 	ValueRank       *int32
 	ArrayDimensions *[]uint32
-	AccessUnread    []string // access attributes the server did not return
 	ShapeUnread     []string // array attributes the server failed to return
 }
 
@@ -84,7 +88,7 @@ func (in *Inspection) SnapshotFile(sourceID string, takenAt time.Time) *snapshot
 	}
 	for _, it := range in.Items {
 		sh := in.Shape[it.NodeID]
-		f.Items = append(f.Items, snapshotfile.Item{Item: it, ValueRank: sh.ValueRank, ArrayDimensions: sh.ArrayDimensions, AccessUnread: sh.AccessUnread, ShapeUnread: sh.ShapeUnread})
+		f.Items = append(f.Items, snapshotfile.Item{Item: it, ValueRank: sh.ValueRank, ArrayDimensions: sh.ArrayDimensions, AccessUnread: in.AccessUnread[it.NodeID], ShapeUnread: sh.ShapeUnread})
 	}
 	return f
 }
@@ -142,7 +146,7 @@ func InspectWith(ctx context.Context, cfg *config.Config, opts InspectOptions) (
 	}
 	roots, err := resolveRoots(cfg.Source.BrowseRoots, namespaces)
 	if err != nil {
-		return nil, err
+		return nil, &RootError{Err: err}
 	}
 	browseCtx, cancel := context.WithTimeout(ctx, cfg.BrowseTimeout())
 	defer cancel()
@@ -158,15 +162,48 @@ func inspection(cfg *config.Config, info sessionInfo, namespaces []string, res B
 	items := inventoryItems(cfg.Source.ID, res.Nodes)
 	in := &Inspection{Endpoint: cfg.Source.Endpoint, Session: info, Namespaces: namespaces, BrowseRoots: cfg.Source.BrowseRoots,
 		Fingerprint: inventory.Fingerprint(items), Truncated: res.Truncated, Visited: res.Visited, Requests: res.Requests,
-		Took: took.Round(time.Millisecond).String(), Items: items, MaxDepth: cfg.Source.MaxDepth, MaxNodes: cfg.Source.MaxNodes, DepthLimited: res.DepthLimited}
+		Took: took.Round(time.Millisecond).String(), Items: items, MaxDepth: cfg.Source.MaxDepth, MaxNodes: cfg.Source.MaxNodes, DepthLimited: res.DepthLimited, Branches: res.Branches}
+	for _, n := range res.Nodes {
+		if len(n.AccessUnread) > 0 {
+			if in.AccessUnread == nil {
+				in.AccessUnread = map[string][]string{}
+			}
+			in.AccessUnread[n.Item.NodeID] = n.AccessUnread
+		}
+	}
 	if opts.Snapshot {
 		in.Skipped = res.Skipped
 		in.Shape = make(map[string]Shape, len(res.Nodes))
 		for _, n := range res.Nodes {
-			in.Shape[n.Item.NodeID] = Shape{ValueRank: n.ValueRank, ArrayDimensions: n.ArrayDimensions, AccessUnread: n.AccessUnread, ShapeUnread: n.ShapeUnread}
+			in.Shape[n.Item.NodeID] = Shape{ValueRank: n.ValueRank, ArrayDimensions: n.ArrayDimensions, ShapeUnread: n.ShapeUnread}
 		}
 	}
 	return in
+}
+
+// WaitForServer asks for the server's endpoint list, about once a second,
+// until it answers or limit has passed. It opens no session, so a server that
+// is still starting sees neither a login nor a certificate.
+func WaitForServer(ctx context.Context, endpoint string, limit time.Duration) error {
+	deadline := time.Now().Add(limit)
+	for {
+		tryCtx, cancel := context.WithTimeout(ctx, min(5*time.Second, max(time.Until(deadline), 100*time.Millisecond)))
+		_, err := opcua.GetEndpoints(tryCtx, endpoint)
+		cancel()
+		switch {
+		case err == nil:
+			return nil
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case time.Until(deadline) <= time.Second:
+			return fmt.Errorf("no answer within %s: %w", limit, err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 // Endpoint is one entry of a server's endpoint list.

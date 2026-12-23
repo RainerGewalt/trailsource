@@ -55,6 +55,20 @@ func TestHelpNamesTheEndpointsFlags(t *testing.T) {
 	}
 }
 
+// Asking for help is no error; a wrong option is.
+func TestHelpIsNoError(t *testing.T) {
+	for _, c := range []string{"run", "verify", "report", "endpoints", "browse", "diff", "gen-cert", "config-version"} {
+		for _, args := range [][]string{{c, "--help"}, {c, "-h"}} {
+			if _, stderr, code := runCLI(t, t.TempDir(), args...); code != 0 || !strings.Contains(strings.ToLower(stderr), "usage") {
+				t.Errorf("%v: exit %d\n%s", args, code, stderr)
+			}
+		}
+		if _, _, code := runCLI(t, t.TempDir(), c, "--no-such-flag"); code != 2 {
+			t.Errorf("%s --no-such-flag: exit %d, want 2", c, code)
+		}
+	}
+}
+
 const cliConfig = "site: s\nline: l\ndevice: d\nsource:\n  endpoint: opc.tcp://127.0.0.1:1/unreachable\n  request_timeout_s: 1\n"
 
 // Unset variables are named also when the configuration does not load.
@@ -172,7 +186,7 @@ func TestBrowseMinimalConfigLoads(t *testing.T) {
 
 func TestBrowseHelpSaysReadOnly(t *testing.T) {
 	_, stderr, code := runCLI(t, t.TempDir(), "browse", "--help")
-	if code != 2 || !strings.Contains(stderr, "never writes, calls methods or subscribes") || !strings.Contains(stderr, "--snapshot-out") {
+	if code != 0 || !strings.Contains(stderr, "never writes, calls methods or subscribes") || !strings.Contains(stderr, "--snapshot-out") {
 		t.Fatalf("exit %d, stderr:\n%s", code, stderr)
 	}
 }
