@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -160,13 +159,19 @@ func configVersionCmd(args []string) int {
 // loadConfig loads a configuration and reports unset environment variables
 // first, also when loading fails: an empty value is often the cause.
 func loadConfig(path string) (*config.Config, error) {
-	cfg, missing, err := config.Load(path)
+	return reported(config.Load(path))
+}
+
+func reported(cfg *config.Config, missing []string, err error) (*config.Config, error) {
 	for _, m := range missing {
 		log.Printf("config: environment variable %s is not set, expanded to empty string", m)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "config: %v\n", err)
 		return nil, err
+	}
+	for _, w := range cfg.Warnings {
+		log.Printf("config: %s", w)
 	}
 	return cfg, nil
 }
@@ -311,7 +316,8 @@ func reportCmd(args []string) int {
 func endpointsCmd(args []string) int {
 	fs := flag.NewFlagSet("endpoints", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print the endpoints as JSON")
-	timeout := fs.Duration("timeout", 10*time.Second, "request timeout")
+	timeout := duration(10 * time.Second)
+	fs.Var(&timeout, "timeout", "request timeout `d`, e.g. 30s")
 	urls, err := parseInterleaved(fs, args)
 	if err != nil {
 		return usageExit(err)
@@ -320,7 +326,7 @@ func endpointsCmd(args []string) int {
 		fmt.Fprintln(os.Stderr, "endpoints: one opc.tcp:// URL is required")
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout))
 	defer cancel()
 	eps, err := opcua.Endpoints(ctx, urls[0])
 	if err != nil {
@@ -357,15 +363,17 @@ func browseCmd(args []string) int {
 	snapshotOut := fs.String("snapshot-out", "", "write a snapshot file for trailsource diff to this file (also reads ValueRank and ArrayDimensions)")
 	force := fs.Bool("force", false, "with --mapping-out or --snapshot-out: replace an existing file")
 	var roots multiFlag
-	fs.Var(&roots, "root", `without --config: browse below this node only, e.g. "nsu=urn:plc;s=Plant" (repeatable; default the Objects folder)`)
-	maxDepth := fs.Int("max-depth", 0, "without --config: levels below the root (default 16)")
-	maxNodes := fs.Int("max-nodes", 0, fmt.Sprintf("without --config: stop after this many variables (default %d)", config.BrowseMaxNodes))
-	timeout := fs.Duration("timeout", 0, "without --config: limit for the whole browse (default 2m)")
-	wait := fs.Duration("wait", 0, "wait up to this long until the server answers, e.g. 60s for one that is still starting (default: do not wait)")
+	fs.Var(&roots, "root", "browse below this `node id` only, e.g. \"nsu=urn:plc;s=Plant\" (repeatable; default the Objects folder)")
+	maxDepth := fs.Int("max-depth", 0, "levels below the root (default 16)")
+	maxNodes := fs.Int("max-nodes", 0, fmt.Sprintf("stop after this many variables (default %d)", config.BrowseMaxNodes))
+	var timeout, wait duration
+	fs.Var(&timeout, "timeout", "limit `d` for the whole browse, e.g. 5m (default 2m)")
+	fs.Var(&wait, "wait", "wait up to `d` until the server answers, e.g. 60s for one that is still starting (default: do not wait)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), `usage: trailsource browse <opc.tcp://host:port/path> [--root <node id>]... [--max-depth n] [--max-nodes n] [--timeout d] [options]
+		fmt.Fprintln(fs.Output(), `usage: trailsource browse <opc.tcp://host:port/path> [options]
        trailsource browse --config <file> [options]
-options: [--json] [--mapping-out <file>] [--snapshot-out <file>] [--force] [--wait d]
+options: [--snapshot-out <file>] [--root <node id>]... [--wait d] [--force]
+         [--max-depth n] [--max-nodes n] [--timeout d] [--json] [--mapping-out <file>]
 
 Browse a server once and print what the adapter would see: its namespaces,
 its objects with the node ids that --root takes, and every variable with the
@@ -376,7 +384,12 @@ never writes, calls methods or subscribes. No MQTT broker is contacted and
 no journal or state is written.
 
 With a server address the session is anonymous and not encrypted. For Sign,
-SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
+SignAndEncrypt or a login use --config; trust list and pin apply as for run.
+The file needs a source section only; --root, --max-depth, --max-nodes and
+--timeout go before what it says.
+
+Exit status: 0 done, 1 no session, a failed browse or an output file that
+exists already, 2 usage error.`)
 		fs.PrintDefaults()
 	}
 	targets, err := parseInterleaved(fs, args)
@@ -391,40 +404,31 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 	case *path == "" && len(targets) != 1:
 		fmt.Fprintln(os.Stderr, "browse: one server address (opc.tcp://host:port/path) or --config <file> is required")
 		return 2
-	case *path != "":
-		var misplaced []string
-		fs.Visit(func(f *flag.Flag) {
-			switch f.Name {
-			case "root", "max-depth", "max-nodes", "timeout":
-				misplaced = append(misplaced, "--"+f.Name)
-			}
-		})
-		if len(misplaced) > 0 {
-			fmt.Fprintf(os.Stderr, "browse: %s only without --config; set it in the source section of the file\n", strings.Join(misplaced, ", "))
-			return 2
-		}
-		if cfg, err = loadConfig(*path); err != nil {
-			return 1
-		}
-	default:
-		if *maxDepth < 0 || *maxNodes < 0 || *timeout < 0 {
-			fmt.Fprintln(os.Stderr, "browse: --max-depth, --max-nodes and --timeout must not be negative")
-			return 2
-		}
-		cfg, err = config.ForBrowse(config.BrowseTarget{Endpoint: targets[0], Roots: roots, MaxDepth: *maxDepth, MaxNodes: *maxNodes, Timeout: *timeout})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "browse: %v\n", err)
-			return 2
-		}
-		fmt.Fprintln(os.Stderr, "browse: anonymous session without encryption; for Sign, SignAndEncrypt or a login use --config (docs/CONNECT_YOUR_SERVER.md)")
-	}
-	if *wait < 0 {
+	case wait < 0:
 		fmt.Fprintln(os.Stderr, "browse: --wait must not be negative")
 		return 2
 	}
-	raiseNodes, raiseDepth := "source.max_nodes", "source.max_depth"
-	if *path == "" {
-		raiseNodes, raiseDepth = "--max-nodes", "--max-depth"
+	target := config.BrowseTarget{Roots: roots, MaxDepth: *maxDepth, MaxNodes: *maxNodes, Timeout: time.Duration(timeout)}
+	if err := target.Check(); err != nil {
+		fmt.Fprintf(os.Stderr, "browse: %v\n", err)
+		return 2
+	}
+	log.SetFlags(0) // a command that ends by itself; its messages need no time
+	if *path != "" {
+		if cfg, err = reported(config.LoadForBrowse(*path, target)); err != nil {
+			return 1
+		}
+		if missing := missingCertificate(cfg); missing != "" {
+			fmt.Fprintf(os.Stderr, "browse: %s\n", missing)
+			return 1
+		}
+	} else {
+		target.Endpoint = targets[0]
+		if cfg, err = config.ForBrowse(target); err != nil {
+			fmt.Fprintf(os.Stderr, "browse: %v\n", err)
+			return 2
+		}
+		fmt.Fprintln(os.Stderr, "browse: anonymous session without encryption; for Sign, SignAndEncrypt or a login use --config (docs/COMPARE_INTERFACES.md)")
 	}
 	// A mapping file may hold hand-written roles, units and scaling: it is
 	// replaced only on request, and that is checked before the browse.
@@ -444,22 +448,17 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	log.SetOutput(safeLines{os.Stderr})
-	if *wait > 0 {
-		if err := opcua.WaitForServer(ctx, opcua.WithoutUserInfo(cfg.Source.Endpoint), *wait); err != nil {
+	if wait > 0 {
+		if err := opcua.WaitForServer(ctx, opcua.WithoutUserInfo(cfg.Source.Endpoint), time.Duration(wait)); err != nil {
 			fmt.Fprintf(os.Stderr, "browse: --wait: %s\n", safe(err.Error()))
 			return 1
 		}
 	}
 	ins, err := opcua.InspectWith(ctx, cfg, opcua.InspectOptions{Snapshot: *snapshotOut != ""})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "browse: %s\n", safe(err.Error()))
-		var noSession *opcua.ConnectError
-		if *path == "" && errors.As(err, &noSession) {
-			fmt.Fprintf(os.Stderr, "browse: `trailsource endpoints %s` lists the security modes and logins the server accepts\n", cfg.Source.Endpoint)
-		}
-		var noRoot *opcua.RootError
-		if errors.As(err, &noRoot) {
-			fmt.Fprintln(os.Stderr, "browse: without a root, browse lists the server's namespaces and objects with their node ids")
+		fmt.Fprintf(os.Stderr, "browse: %s\n", safe(strings.TrimPrefix(err.Error(), "browse: ")))
+		if next := nextStep(cfg, err); next != "" {
+			fmt.Fprintf(os.Stderr, "browse: next: %s\n", safe(next))
 		}
 		return 1
 	}
@@ -479,13 +478,13 @@ SignAndEncrypt or a login use --config; trust list and pin apply as for run.`)
 		}
 		fmt.Fprintf(os.Stderr, "browse: wrote snapshot with %d variables to %s\n", len(snap.Items), *snapshotOut)
 		if ins.Truncated {
-			fmt.Fprintf(os.Stderr, "browse: the snapshot is truncated at max_nodes=%d; diff refuses it without --allow-incomplete (raise %s or browse a smaller part)\n", cfg.Source.MaxNodes, raiseNodes)
+			fmt.Fprintf(os.Stderr, "browse: the snapshot is truncated at max_nodes=%d; diff refuses it without --allow-incomplete (raise --max-nodes or browse a smaller part with --root)\n", cfg.Source.MaxNodes)
 		}
 		for _, root := range indexRoots(ins.BrowseRoots, ins.Namespaces) {
 			fmt.Fprintf(os.Stderr, "browse: the root %s uses a namespace index, which the server may renumber; %s stays the same\n", safe(root[0]), safe(root[1]))
 		}
 		if ins.DepthLimited {
-			fmt.Fprintf(os.Stderr, "browse: the browse reached max_depth=%d; nodes below that depth are not in the snapshot (raise %s to include them)\n", cfg.Source.MaxDepth, raiseDepth)
+			fmt.Fprintf(os.Stderr, "browse: the browse reached max_depth=%d; nodes below that depth are not in the snapshot (raise --max-depth to include them)\n", cfg.Source.MaxDepth)
 		}
 		if len(ins.Skipped) > 0 {
 			fmt.Fprintf(os.Stderr, "browse: %d node(s) could not be read or browsed by this browse and are listed as skipped\n", len(ins.Skipped))

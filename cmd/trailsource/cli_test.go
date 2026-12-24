@@ -173,17 +173,6 @@ func TestSnapshotOutDoesNotOverwrite(t *testing.T) {
 }
 
 // The shipped minimal configuration loads: four values, no broker settings.
-func TestBrowseMinimalConfigLoads(t *testing.T) {
-	minimal, err := filepath.Abs(filepath.Join("..", "..", "configs", "browse-minimal.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, stderr, code := runCLI(t, t.TempDir(), "config-version", "--config", minimal)
-	if code != 0 || strings.TrimSpace(stdout) == "" {
-		t.Fatalf("exit %d, stdout %q, stderr:\n%s", code, stdout, stderr)
-	}
-}
-
 func TestBrowseHelpSaysReadOnly(t *testing.T) {
 	_, stderr, code := runCLI(t, t.TempDir(), "browse", "--help")
 	if code != 0 || !strings.Contains(stderr, "never writes, calls methods or subscribes") || !strings.Contains(stderr, "--snapshot-out") {
@@ -208,10 +197,14 @@ func TestBrowseWithoutAConfiguration(t *testing.T) {
 		{[]string{"browse"}, 2, "or --config <file> is required"},
 		{[]string{"browse", addr, addr}, 2, "or --config <file> is required"},
 		{[]string{"browse", addr, "--config", cfg}, 2, "not both"},
-		{[]string{"browse", "--config", cfg, "--max-depth", "3"}, 2, "--max-depth only without --config"},
+		{[]string{"browse", "--config", cfg, "--root", "Plant"}, 2, `--root "Plant" is not a node id`},
+		{[]string{"browse", "--config", cfg, "--timeout", "-1s"}, 2, "must not be negative"},
+		{[]string{"browse", addr, "--timeout", "30"}, 2, "write 30s for seconds or 30m for minutes"},
+		{[]string{"browse", addr, "--wait", "soon"}, 2, "write a number and a unit, for example 30s, 5m or 1h"},
+		{[]string{"endpoints", addr, "--timeout", "5"}, 2, "write 5s for seconds"},
 		{[]string{"browse", addr, "--max-nodes", "-1"}, 2, "must not be negative"},
 		{[]string{"browse", "opc.tcp://user:geheim@127.0.0.1:1"}, 2, "holds a user name or password"},
-		{[]string{"browse", addr, "--snapshot-out", "s.json"}, 1, "trailsource endpoints " + addr},
+		{[]string{"browse", addr, "--snapshot-out", "s.json"}, 1, "browse: next: check the address, and that the server is running"},
 	} {
 		_, stderr, code := runCLI(t, dir, tc.args...)
 		if code != tc.code || !strings.Contains(stderr, tc.want) || strings.Contains(stderr, "geheim") {

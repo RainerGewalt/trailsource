@@ -438,7 +438,7 @@ func dial(ctx context.Context, cfg *config.Config) (*opcua.Client, sessionInfo, 
 			opts = append(opts, opcua.SecurityPolicy(policyURI), opcua.SecurityMode(mode))
 		}
 	} else if secured || src.ServerThumbprint != "" {
-		return nil, info, fmt.Errorf("endpoint list unavailable (%v); the server certificate cannot be checked, refusing to connect", err)
+		return nil, info, fmt.Errorf("endpoint list unavailable (%w); the server certificate cannot be checked, refusing to connect", err)
 	} else {
 		log.Printf("opc: GetEndpoints failed (%v), using explicit settings", err)
 		opts = append(opts, opcua.SecurityPolicy(policyURI), opcua.SecurityMode(mode))

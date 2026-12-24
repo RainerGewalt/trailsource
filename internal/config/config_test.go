@@ -122,6 +122,41 @@ func TestCredentialsAreMaskedInConfigVersion(t *testing.T) {
 	}
 }
 
+// Windows reports 0666 or 0444 for every file, so the check of the mode would
+// refuse each one there. Everywhere else it stays.
+func TestSecretFileByOperatingSystem(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "opcua.password")
+	for _, tc := range []struct {
+		goos    string
+		mode    os.FileMode
+		refused bool
+		warned  bool
+	}{
+		{"linux", 0o600, false, false},
+		{"linux", 0o400, false, false},
+		{"linux", 0o640, true, false},
+		{"linux", 0o666, true, false},
+		{"darwin", 0o644, true, false},
+		{"windows", 0o666, false, true},
+		{"windows", 0o444, false, true},
+	} {
+		os.Remove(file)
+		if err := os.WriteFile(file, []byte("s3cret\r\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(file, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		secret, warning, err := readSecretFile(file, tc.goos)
+		if (err != nil) != tc.refused || (warning != "") != tc.warned || !tc.refused && secret != "s3cret" || strings.Contains(warning, "s3cret") {
+			t.Errorf("%s %04o: secret %q, warning %q, error %v", tc.goos, tc.mode, secret, warning, err)
+		}
+	}
+	if _, _, err := readSecretFile(file+".missing", "windows"); err == nil {
+		t.Error("a missing file is accepted")
+	}
+}
+
 func TestPasswordFileMustBeOwnerOnly(t *testing.T) {
 	dir := t.TempDir()
 	pw := filepath.Join(dir, "opcua.password")

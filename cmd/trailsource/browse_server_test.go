@@ -252,7 +252,7 @@ func TestBrowseLeadsToTheRoot(t *testing.T) {
 		{"nsu=" + serverURI + ";s=Plan", 1, "without a root, browse lists the server's namespaces and objects"},
 		{"nsu=urn:example:plan;s=Plant", 1, "without a root, browse lists the server's namespaces and objects"},
 	} {
-		if _, stderr, code := runCLI(t, ".", "browse", addr, "--root", c.root); code != c.code || !strings.Contains(stderr, c.want) {
+		if _, stderr, code := runCLI(t, ".", "browse", addr, "--root", c.root); code != c.code || !strings.Contains(stderr, c.want) || strings.Contains(stderr, "browse: browse: ") {
 			t.Errorf("--root %s: exit %d\n%s", c.root, code, stderr)
 		}
 	}

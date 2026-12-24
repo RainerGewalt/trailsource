@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -102,6 +103,8 @@ type Config struct {
 	// Derived, not part of the YAML.
 	Version string `yaml:"-"` // config_version: sha256 over masked canonical config
 	Path    string `yaml:"-"`
+	// Warnings are for whoever starts the program; they do not stop it.
+	Warnings []string `yaml:"-"`
 }
 
 var envPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -160,7 +163,11 @@ func expandNode(n *yaml.Node, missing *[]string) {
 // Load reads the file, replaces ${NAME} placeholders in its values with
 // environment variables, validates it and computes Version. The names of
 // unset variables are returned even when loading fails.
-func Load(path string) (*Config, []string, error) {
+func Load(path string) (*Config, []string, error) { return load(path, nil) }
+
+// load is Load that can change the decoded values before the defaults are
+// applied and checked.
+func load(path string, prepare func(*Config)) (*Config, []string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
@@ -172,15 +179,18 @@ func Load(path string) (*Config, []string, error) {
 	}
 	var missing []string
 	expandNode(&doc, &missing)
-	cfg, err := parseNode(&doc)
+	cfg, err := parseNode(&doc, prepare)
 	if err != nil {
 		return nil, missing, fmt.Errorf("%s: %w", path, err)
 	}
 	cfg.Path = path
 	if cfg.Source.PasswordFile != "" {
-		pw, err := ReadSecretFile(cfg.Source.PasswordFile)
+		pw, warning, err := ReadSecretFile(cfg.Source.PasswordFile)
 		if err != nil {
 			return nil, missing, fmt.Errorf("%s: source.password_file: %w", path, err)
+		}
+		if warning != "" {
+			cfg.Warnings = append(cfg.Warnings, "source.password_file: "+warning)
 		}
 		cfg.Source.Password = pw
 	}
@@ -190,19 +200,28 @@ func Load(path string) (*Config, []string, error) {
 // ReadSecretFile reads a secret from a file that only its owner may read
 // (mode 0600 or stricter). A trailing newline is removed. The secret never
 // enters config_version: only the file's path is part of the configuration.
-func ReadSecretFile(path string) (string, error) {
+//
+// Windows has no such mode: Go reports 0666 or 0444 for every file there,
+// whoever may read it. The file is then read with a warning that says so.
+func ReadSecretFile(path string) (secret, warning string, err error) {
+	return readSecretFile(path, runtime.GOOS)
+}
+
+func readSecretFile(path, goos string) (secret, warning string, err error) {
 	st, err := os.Stat(path)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	if st.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("%s is readable by group or others (mode %04o); chmod 600 it", path, st.Mode().Perm())
+	if goos == "windows" {
+		warning = path + ": who may read this file is not checked on Windows; allow only the account that runs TrailSource (docs/CONNECT_YOUR_SERVER.md, step 4)"
+	} else if st.Mode().Perm()&0o077 != 0 {
+		return "", "", fmt.Errorf("%s is readable by group or others (mode %04o); chmod 600 it", path, st.Mode().Perm())
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return strings.TrimRight(string(raw), "\r\n"), nil
+	return strings.TrimRight(string(raw), "\r\n"), warning, nil
 }
 
 // Parse parses YAML bytes without placeholders, applies defaults, validates
@@ -212,12 +231,12 @@ func Parse(text []byte) (*Config, error) {
 	if err := yaml.Unmarshal(text, &doc); err != nil {
 		return nil, fmt.Errorf("parse yaml: %w", err)
 	}
-	return parseNode(&doc)
+	return parseNode(&doc, nil)
 }
 
 // parseNode decodes a parsed document, applies defaults, validates and
 // computes Version over the same document.
-func parseNode(doc *yaml.Node) (*Config, error) {
+func parseNode(doc *yaml.Node, prepare func(*Config)) (*Config, error) {
 	var cfg Config
 	var generic any
 	if doc.Kind != 0 { // an empty file is an empty configuration
@@ -227,6 +246,9 @@ func parseNode(doc *yaml.Node) (*Config, error) {
 		if err := doc.Decode(&generic); err != nil {
 			return nil, fmt.Errorf("parse yaml for hashing: %w", err)
 		}
+	}
+	if prepare != nil {
+		prepare(&cfg)
 	}
 	cfg.applyDefaults()
 	if err := cfg.validate(); err != nil {

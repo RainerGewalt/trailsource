@@ -1,0 +1,11 @@
+# An encrypted session with a login, for "trailsource browse --config".
+# "trailsource endpoints <address>" lists the policies, modes and logins that
+# the server accepts. For an anonymous session leave out the last three lines.
+source:
+  endpoint: opc.tcp://192.0.2.10:4840
+  security_policy: Basic256Sha256
+  security_mode: SignAndEncrypt
+  pki_dir: pki
+  auth: username
+  username: "${TRAILSOURCE_OPCUA_USERNAME}"
+  password: "${TRAILSOURCE_OPCUA_PASSWORD}"

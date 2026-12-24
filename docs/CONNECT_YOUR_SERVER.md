@@ -5,7 +5,9 @@ verified TrailSource journal. Every step before `trailsource run` is a
 single command that reads from the server and changes nothing on it.
 
 To compare two states of an interface you need no journal and, for an
-anonymous session without encryption, no configuration:
+anonymous session without encryption, no configuration. For a login or
+encryption a file with the `source` section alone is enough
+(`configs/browse-login.yaml`, `configs/browse-secured.yaml`):
 [Compare two states of an OPC UA interface](COMPARE_INTERFACES.md).
 
 TrailSource is read-only in every configuration. It calls GetEndpoints,
@@ -180,6 +182,16 @@ source:
   password_file: /etc/trailsource/opcua.password   # chmod 600; anything wider is refused
 ```
 
+Windows has no such file mode, so TrailSource cannot check there who may read
+the file. It reads it and says so on every start. Allow only the account that
+runs TrailSource, for example in PowerShell:
+
+```powershell
+icacls opcua.password /inheritance:r /grant:r "${env:USERNAME}:(R)"
+```
+
+The same holds on Windows for the private key in `own/private/`.
+
 `username` and `password` are masked before `config_version` is computed
 (only the path of a `password_file` is part of the configuration), so
 rotating them does not change the hash and the hash never contains them.
@@ -342,6 +354,7 @@ After a few minutes:
 
 | Symptom | Likely cause |
 |---|---|
+| `the unit is missing` after `--timeout` or `--wait` | Write a unit: `30s`, `5m`. |
 | `BadCertificateUntrusted`, `BadSecurityChecksFailed` on first connect | The server has not trusted the client certificate yet (step 3). |
 | `BadCertificateUriInvalid` | The certificate's URI SAN and the ApplicationURI differ; regenerate with `gen-cert --uri`. |
 | `BadIdentityTokenRejected`, `BadUserAccessDenied` at session level | Wrong user or token type not offered on that endpoint (`endpoints` lists the token types). |
