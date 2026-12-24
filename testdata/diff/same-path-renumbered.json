@@ -1,0 +1,79 @@
+{
+  "snapshot_version": 1,
+  "source_id": "extruder-01",
+  "endpoint": "opc.tcp://opcua-sim:4840/trailsource/sim",
+  "browse_roots": [
+    "nsu=urn:trailsource:sim:opcua;s=Plant"
+  ],
+  "fingerprint_version": 2,
+  "taken_at": "2026-12-19T12:00:00.000Z",
+  "fingerprint": "sha256:c885482db4c13ea87b1f3aea909132889b692eefcb5505c7ba5bb06564607f73",
+  "truncated": false,
+  "depth_limited": false,
+  "browse_limits": {
+    "max_depth": 8,
+    "max_nodes": 5000
+  },
+  "session": {
+    "auth": "anonymous",
+    "security_policy": "None",
+    "security_mode": "None"
+  },
+  "skipped": [],
+  "items": [
+    {
+      "node_id": "ns=2;i=1011",
+      "browse_path": "Plant.Line01.Extruder01.Spare",
+      "browse_name": "Spare",
+      "namespace_index": 2,
+      "namespace_uri": "urn:trailsource:sim:opcua",
+      "node_class": "Variable",
+      "data_type": "Double",
+      "access_level": 1,
+      "user_access_level": 1,
+      "writable": false,
+      "user_writable": false,
+      "description": "Spare of the extruder",
+      "normalized_path": "nsu=urn:trailsource:sim:opcua;s=Plant/{urn:trailsource:sim:opcua}Line01/{urn:trailsource:sim:opcua}Extruder01/{urn:trailsource:sim:opcua}Spare",
+      "entity_key": "extruder-01/plant-line01-extruder01-spare~2cbaa738",
+      "value_rank": -1,
+      "array_dimensions": []
+    },
+    {
+      "node_id": "ns=2;i=1012",
+      "browse_path": "Plant.Line01.Extruder01.Spare",
+      "browse_name": "Spare",
+      "namespace_index": 2,
+      "namespace_uri": "urn:trailsource:sim:opcua",
+      "node_class": "Variable",
+      "data_type": "Double",
+      "access_level": 1,
+      "user_access_level": 1,
+      "writable": false,
+      "user_writable": false,
+      "description": "Spare of the extruder",
+      "normalized_path": "nsu=urn:trailsource:sim:opcua;s=Plant/{urn:trailsource:sim:opcua}Line01/{urn:trailsource:sim:opcua}Extruder01/{urn:trailsource:sim:opcua}Spare",
+      "entity_key": "extruder-01/plant-line01-extruder01-spare~f7e7bad4",
+      "value_rank": -1,
+      "array_dimensions": []
+    },
+    {
+      "node_id": "ns=2;i=1003",
+      "browse_path": "Plant.Line01.Extruder01.MeltTempC",
+      "browse_name": "MeltTempC",
+      "namespace_index": 2,
+      "namespace_uri": "urn:trailsource:sim:opcua",
+      "node_class": "Variable",
+      "data_type": "Double",
+      "access_level": 1,
+      "user_access_level": 1,
+      "writable": false,
+      "user_writable": false,
+      "description": "MeltTempC of the extruder",
+      "normalized_path": "nsu=urn:trailsource:sim:opcua;s=Plant/{urn:trailsource:sim:opcua}Line01/{urn:trailsource:sim:opcua}Extruder01/{urn:trailsource:sim:opcua}MeltTempC",
+      "entity_key": "extruder-01/plant-line01-extruder01-melttempc",
+      "value_rank": -1,
+      "array_dimensions": []
+    }
+  ]
+}

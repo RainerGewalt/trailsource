@@ -136,28 +136,7 @@ func Compute(oldItems, newItems []Item) Diff {
 			d.Added = append(d.Added, it)
 			continue
 		}
-		if prev.BrowseName != it.BrowseName {
-			d.Changed = append(d.Changed, Change{it.NodeID, "browse_name", prev.BrowseName, it.BrowseName})
-		}
-		if prev.NodeClass != it.NodeClass {
-			d.Changed = append(d.Changed, Change{it.NodeID, "node_class", prev.NodeClass, it.NodeClass})
-		}
-		if prev.DataType != it.DataType {
-			d.Changed = append(d.Changed, Change{it.NodeID, "data_type", prev.DataType, it.DataType})
-		}
-		switch {
-		case prev.BrowsePath != it.BrowsePath:
-			d.Changed = append(d.Changed, Change{it.NodeID, "browse_path", prev.BrowsePath, it.BrowsePath})
-		case prev.NormalizedPath != "" && it.NormalizedPath != "" && prev.NormalizedPath != it.NormalizedPath:
-			// Same display path, different namespace of a BrowseName on the way.
-			d.Changed = append(d.Changed, Change{it.NodeID, "normalized_path", prev.NormalizedPath, it.NormalizedPath})
-		}
-		if prev.AccessLevel != it.AccessLevel {
-			d.Changed = append(d.Changed, Change{it.NodeID, "access_level", fmt.Sprint(prev.AccessLevel), fmt.Sprint(it.AccessLevel)})
-		}
-		if prev.UserAccessLevel != it.UserAccessLevel {
-			d.Changed = append(d.Changed, Change{it.NodeID, "user_access_level", fmt.Sprint(prev.UserAccessLevel), fmt.Sprint(it.UserAccessLevel)})
-		}
+		d.Changed = append(d.Changed, Changes(prev, it)...)
 	}
 	for _, it := range oldItems {
 		if _, ok := newByID[it.Key()]; !ok {
@@ -173,6 +152,35 @@ func Compute(oldItems, newItems []Item) Diff {
 		return d.Changed[i].NodeID < d.Changed[j].NodeID
 	})
 	return d
+}
+
+// Changes compares the fingerprint-relevant fields and the access levels of
+// one node in two snapshots.
+func Changes(prev, it Item) []Change {
+	var out []Change
+	if prev.BrowseName != it.BrowseName {
+		out = append(out, Change{it.NodeID, "browse_name", prev.BrowseName, it.BrowseName})
+	}
+	if prev.NodeClass != it.NodeClass {
+		out = append(out, Change{it.NodeID, "node_class", prev.NodeClass, it.NodeClass})
+	}
+	if prev.DataType != it.DataType {
+		out = append(out, Change{it.NodeID, "data_type", prev.DataType, it.DataType})
+	}
+	switch {
+	case prev.BrowsePath != it.BrowsePath:
+		out = append(out, Change{it.NodeID, "browse_path", prev.BrowsePath, it.BrowsePath})
+	case prev.NormalizedPath != "" && it.NormalizedPath != "" && prev.NormalizedPath != it.NormalizedPath:
+		// Same display path, different namespace of a BrowseName on the way.
+		out = append(out, Change{it.NodeID, "normalized_path", prev.NormalizedPath, it.NormalizedPath})
+	}
+	if prev.AccessLevel != it.AccessLevel {
+		out = append(out, Change{it.NodeID, "access_level", fmt.Sprint(prev.AccessLevel), fmt.Sprint(it.AccessLevel)})
+	}
+	if prev.UserAccessLevel != it.UserAccessLevel {
+		out = append(out, Change{it.NodeID, "user_access_level", fmt.Sprint(prev.UserAccessLevel), fmt.Sprint(it.UserAccessLevel)})
+	}
+	return out
 }
 
 // Load reads a snapshot file. found is false when the file does not exist.

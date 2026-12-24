@@ -245,6 +245,7 @@ const (
 	ProblemUserContext        = "user_context"
 	ProblemAccessUnread       = "access_unread"
 	ProblemShapeUnread        = "shape_unread"
+	ProblemUnresolved         = "unresolved"
 )
 
 // check returns the problems of one file on its own.
@@ -402,7 +403,12 @@ const (
 	KindAdded   = "added"
 	KindRemoved = "removed"
 	KindChanged = "changed"
-	KindShape   = "shape"
+	// KindIDChanged is another node id for the same path, KindIDReused a node
+	// id that names another path, KindUnresolved what may be either.
+	KindIDChanged  = "id_changed"
+	KindIDReused   = "id_reused"
+	KindUnresolved = "unresolved"
+	KindShape      = "shape"
 	// KindReadLost and KindWriteLost are an access level that no longer holds
 	// CurrentRead or CurrentWrite; KindAccess is every other change of one.
 	KindReadLost  = "read_lost"
@@ -455,14 +461,51 @@ type Renumbered struct {
 	NewIndex uint16 `json:"new_index"`
 }
 
-// Rebound is a variable that kept its browse path and got another NodeId: it
-// is in Diff as one removed and one added node.
-type Rebound struct{ Path, Old, New string }
+// Change is a changed field of a variable that is in both files. The node id is
+// the one of the new file.
+type Change struct {
+	inventory.Change
+	NodeIDURI  string   `json:"node_id_uri"`
+	BrowsePath string   `json:"browse_path"`
+	Kinds      []string `json:"kinds"`
+}
+
+// Diff is what differs between two files.
+type Diff struct {
+	Added      []inventory.Item `json:"added"`
+	Removed    []inventory.Item `json:"removed"`
+	IDChanged  []IDChanged      `json:"id_changed"`
+	IDReused   []IDReused       `json:"id_reused"`
+	Unresolved []Unresolved     `json:"unresolved"`
+	Changed    []Change         `json:"changed"`
+}
+
+// Empty reports whether nothing differs.
+func (d Diff) Empty() bool {
+	return len(d.Added)+len(d.Removed)+len(d.IDChanged)+len(d.IDReused)+len(d.Unresolved)+len(d.Changed) == 0
+}
+
+// Counts returns how many variables show each kind of change; for
+// KindIDReused how many node ids, for KindUnresolved how many entries.
+func (d Diff) Counts() map[string]int {
+	out := map[string]int{KindAdded: len(d.Added), KindRemoved: len(d.Removed), KindIDChanged: len(d.IDChanged), KindIDReused: len(d.IDReused), KindUnresolved: len(d.Unresolved),
+		KindChanged: 0, KindShape: 0, KindReadLost: 0, KindWriteLost: 0, KindAccess: 0, KindDescription: 0}
+	seen := map[string]bool{}
+	for _, c := range d.Changed {
+		for _, kind := range c.Kinds {
+			if id := kind + "\x00" + c.NodeIDURI; !seen[id] {
+				seen[id] = true
+				out[kind]++
+			}
+		}
+	}
+	return out
+}
 
 // Result is the comparison of two files.
 type Result struct {
-	Diff       inventory.Diff `json:"diff"`
-	Namespaces Namespaces     `json:"namespaces"`
+	Diff       Diff       `json:"diff"`
+	Namespaces Namespaces `json:"namespaces"`
 	// ShapeUnread counts nodes in both files whose array form at least one of
 	// the browses did not fully read; a change of it is not reported.
 	ShapeUnread int `json:"-"`
@@ -472,73 +515,66 @@ type Result struct {
 	// WriteGained counts nodes with an access level that now holds
 	// CurrentWrite and did not before.
 	WriteGained int `json:"-"`
-	// Rebound lists the removed variables whose browse path an added one has.
-	Rebound []Rebound `json:"-"`
 	// DiagnosticsDiffer is set when the server's own diagnostics (sessions,
 	// subscriptions) differ. They are not part of Diff.
 	DiagnosticsDiffer bool `json:"-"`
 }
 
-// Compare compares two comparable files. Nodes are matched by NodeId in URI
-// form (inventory.Compute); on top of Compute it reports a changed
-// description and, when both files have read it, a changed array form. The
-// server's diagnostics object is left out (see isServerDiagnostics).
+// Compare compares two comparable files. The variables are paired by node id in
+// URI form and by path (see match). Of a pair it reports the fields of
+// inventory.Changes, a changed description and, when both files have read it, a
+// changed array form. The server's diagnostics object is left out (see
+// isServerDiagnostics).
 func Compare(oldF, newF *File) Result {
 	oldItems, oldDiagnostics := split(oldF.Items)
 	newItems, newDiagnostics := split(newF.Items)
-	d := inventory.Compute(plain(oldItems), plain(newItems))
-	oldByKey := make(map[string]Item, len(oldItems))
-	for _, it := range oldItems {
-		oldByKey[it.Key()] = it
+	m := match(oldItems, newItems)
+	d := Diff{Added: plain(m.added), Removed: plain(m.removed), IDChanged: []IDChanged{}, IDReused: []IDReused{}, Unresolved: append([]Unresolved{}, m.unresolved...), Changed: []Change{}}
+	for _, p := range m.reused {
+		d.IDReused = append(d.IDReused, IDReused{NodeID: p.new.NodeID, NodeIDURI: p.new.Key(), OldBrowsePath: p.old.BrowsePath, NewBrowsePath: p.new.BrowsePath})
 	}
-	shapeUnread, accessUnread := 0, 0
-	unread := map[string]bool{} // node id and field
-	for _, it := range newItems {
-		prev, both := oldByKey[it.Key()]
-		if !both {
-			continue
+	shapeUnread, accessUnread, writeGained := 0, 0, 0
+	for _, p := range m.pairs {
+		prev, it := p.old, p.new
+		if prev.Key() != it.Key() {
+			d.IDChanged = append(d.IDChanged, IDChanged{BrowsePath: it.BrowsePath, OldNodeID: prev.NodeID, NewNodeID: it.NodeID, OldNodeIDURI: prev.Key(), NewNodeIDURI: it.Key()})
 		}
-		n := len(unread)
-		for _, field := range []string{FieldAccessLevel, FieldUserAccessLevel} {
-			if !readAccess(oldF, prev, field) || !readAccess(newF, it, field) {
-				unread[it.NodeID+"\x00"+field] = true
-			}
-		}
-		if len(unread) > n {
-			accessUnread++
-		}
+		changes := inventory.Changes(prev.Item, it.Item)
 		if prev.Description != it.Description {
-			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: "description", Old: prev.Description, New: it.Description})
+			changes = append(changes, inventory.Change{NodeID: it.NodeID, Field: "description", Old: prev.Description, New: it.Description})
 		}
 		if shapeUnknown(prev, it) || (prev.ArrayDimensions == nil) != (it.ArrayDimensions == nil) {
 			shapeUnread++
 		}
 		if prev.ValueRank != nil && it.ValueRank != nil && *prev.ValueRank != *it.ValueRank {
-			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: FieldValueRank, Old: fmt.Sprint(*prev.ValueRank), New: fmt.Sprint(*it.ValueRank)})
+			changes = append(changes, inventory.Change{NodeID: it.NodeID, Field: FieldValueRank, Old: fmt.Sprint(*prev.ValueRank), New: fmt.Sprint(*it.ValueRank)})
 		}
 		if prev.ArrayDimensions != nil && it.ArrayDimensions != nil && !reflect.DeepEqual(*prev.ArrayDimensions, *it.ArrayDimensions) {
-			d.Changed = append(d.Changed, inventory.Change{NodeID: it.NodeID, Field: FieldArrayDimensions, Old: dims(*prev.ArrayDimensions), New: dims(*it.ArrayDimensions)})
+			changes = append(changes, inventory.Change{NodeID: it.NodeID, Field: FieldArrayDimensions, Old: dims(*prev.ArrayDimensions), New: dims(*it.ArrayDimensions)})
+		}
+		sort.SliceStable(changes, func(i, j int) bool { return changes[i].Field < changes[j].Field })
+		unread, gained := false, false
+		for _, field := range []string{FieldAccessLevel, FieldUserAccessLevel} {
+			if !readAccess(oldF, prev, field) || !readAccess(newF, it, field) {
+				unread = true
+				changes = slices.DeleteFunc(changes, func(c inventory.Change) bool { return c.Field == field })
+			}
+		}
+		if unread {
+			accessUnread++
+		}
+		for _, c := range changes {
+			if before, after, ok := Levels(c); ok && before&currentWrite == 0 && after&currentWrite != 0 {
+				gained = true
+			}
+			d.Changed = append(d.Changed, Change{Change: c, NodeIDURI: it.Key(), BrowsePath: it.BrowsePath, Kinds: Kinds(c)})
+		}
+		if gained {
+			writeGained++
 		}
 	}
-	kept, gained := d.Changed[:0], map[string]bool{}
-	for _, c := range d.Changed {
-		if unread[c.NodeID+"\x00"+c.Field] {
-			continue
-		}
-		if before, after, ok := Levels(c); ok && before&currentWrite == 0 && after&currentWrite != 0 {
-			gained[c.NodeID] = true
-		}
-		kept = append(kept, c)
-	}
-	d.Changed = kept
-	sort.SliceStable(d.Changed, func(i, j int) bool {
-		if d.Changed[i].NodeID == d.Changed[j].NodeID {
-			return d.Changed[i].Field < d.Changed[j].Field
-		}
-		return d.Changed[i].NodeID < d.Changed[j].NodeID
-	})
 	oldNS, newNS := indexes(oldItems), indexes(newItems)
-	r := Result{Diff: d, Rebound: rebound(d), Namespaces: Namespaces{Added: []string{}, Removed: []string{}, Renumbered: []Renumbered{}}, ShapeUnread: shapeUnread, AccessUnread: accessUnread, WriteGained: len(gained),
+	r := Result{Diff: d, Namespaces: Namespaces{Added: []string{}, Removed: []string{}, Renumbered: []Renumbered{}}, ShapeUnread: shapeUnread, AccessUnread: accessUnread, WriteGained: writeGained,
 		DiagnosticsDiffer: !inventory.Compute(plain(oldDiagnostics), plain(newDiagnostics)).Empty()}
 	for u, now := range newNS {
 		was, both := oldNS[u]
@@ -558,27 +594,6 @@ func Compare(oldF, newF *File) Result {
 	sort.Strings(r.Namespaces.Removed)
 	sort.Slice(r.Namespaces.Renumbered, func(i, j int) bool { return r.Namespaces.Renumbered[i].URI < r.Namespaces.Renumbered[j].URI })
 	return r
-}
-
-// rebound pairs removed and added variables by browse path. A path that
-// stands more than once on either side is left out: it names no pair.
-func rebound(d inventory.Diff) []Rebound {
-	byPath := func(items []inventory.Item) map[string][]string {
-		out := map[string][]string{}
-		for _, it := range items {
-			out[it.BrowsePath] = append(out[it.BrowsePath], it.Key())
-		}
-		return out
-	}
-	removed, added := byPath(d.Removed), byPath(d.Added)
-	var out []Rebound
-	for path, was := range removed {
-		if now := added[path]; len(was) == 1 && len(now) == 1 {
-			out = append(out, Rebound{Path: path, Old: was[0], New: now[0]})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
-	return out
 }
 
 // indexes returns the index of every namespace URI that the items use.

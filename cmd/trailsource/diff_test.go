@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -167,6 +169,37 @@ func fixtures() map[string]any {
 	rebound[1].NodeID = "ns=2;i=4711"
 	out["rebound.json"] = fixtureFile(rebound...)
 
+	// A server that numbers its variables in order: before, with one more in
+	// front (and a data type and a write right changed), with a number that has
+	// another name on top, and with two variables of one path.
+	numbered := func(names ...string) []snapshotfile.Item {
+		var items []snapshotfile.Item
+		for i, name := range names {
+			it := fixtureItem(2, plantURI, name, "Double", -1, ud())
+			it.NodeID = fmt.Sprintf("ns=2;i=%d", 1001+i)
+			if name == "SetpointC" {
+				it.AccessLevel, it.UserAccessLevel, it.Writable, it.UserWritable = 3, 3, true, true
+			}
+			items = append(items, it)
+		}
+		return items
+	}
+	out["numbered.json"] = fixtureFile(numbered("MeltTempC", "MeltPressureBar", "SetpointC")...)
+	shifted := numbered("FillLevel", "MeltTempC", "MeltPressureBar", "SetpointC")
+	shifted[2].DataType = "Float"
+	shifted[3].AccessLevel, shifted[3].UserAccessLevel, shifted[3].Writable, shifted[3].UserWritable = 1, 1, false, false
+	out["numbered-shifted.json"] = fixtureFile(shifted...)
+	out["numbered-unclear.json"] = fixtureFile(numbered("FillLevel", "MeltTempC", "SetC")...)
+	out["same-path.json"] = fixtureFile(numbered("Spare", "Spare", "MeltTempC")...)
+	twice := numbered("Spare", "Spare", "Spare", "Spare", "MeltTempC")[2:]
+	twice[2].NodeID = "ns=2;i=1003"
+	twice[0].NodeID, twice[1].NodeID = "ns=2;i=1011", "ns=2;i=1012"
+	out["same-path-renumbered.json"] = fixtureFile(twice...)
+
+	renamed := baseItems(2, plantURI)
+	renamed[2].BrowseName, renamed[2].BrowsePath, renamed[2].NormalizedPath = "MassTempC", strings.Replace(renamed[2].BrowsePath, "Melt", "Mass", 1), strings.Replace(renamed[2].NormalizedPath, "Melt", "Mass", 1)
+	out["renamed.json"] = fixtureFile(renamed...)
+
 	desc := baseItems(2, plantURI)
 	desc[0].Description = "state machine of the line"
 	out["description.json"] = fixtureFile(desc...)
@@ -304,15 +337,42 @@ func TestDiffFixtures(t *testing.T) {
 		// (1) reorder and namespace renumbering are no change
 		{name: "reorder+renumber", args: []string{"base.json", "reordered-renumbered.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
 			want := []snapshotfile.Renumbered{{URI: plantURI, OldIndex: 2, NewIndex: 3}}
-			if !out.Diff.Empty() || len(out.Counts) != 2 || !slices.Equal(out.Namespaces.Renumbered, want) || !strings.Contains(strings.Join(out.Notes, " "), "moved from index 2 to 3") {
+			if !out.Diff.Empty() || len(out.Counts) != 11 || !slices.Equal(out.Namespaces.Renumbered, want) || !strings.Contains(strings.Join(out.Notes, " "), "moved from index 2 to 3") {
 				t.Errorf("want no change, and the new index named: %+v %+v %v", out.Diff, out.Namespaces, out.Notes)
 			}
 		}},
-		{name: "another node id, same path", args: []string{"base.json", "rebound.json"}, code: 1, reason: "source.node_removed", check: func(t *testing.T, out diffOutput) {
-			if len(out.Diff.Added) != 1 || len(out.Diff.Removed) != 1 || !strings.Contains(strings.Join(out.Notes, " "), "MeltPressureBar: nsu="+plantURI+";s=Plant.Line01.Extruder01.MeltPressureBar -> nsu="+plantURI+";i=4711") {
-				t.Errorf("want both node ids in a note: %+v", out)
+		{name: "another node id, same path", args: []string{"base.json", "rebound.json"}, code: 1, reason: "source.node_changed", check: func(t *testing.T, out diffOutput) {
+			path := "Plant.Line01.Extruder01.MeltPressureBar"
+			want := []snapshotfile.IDChanged{{BrowsePath: path, OldNodeID: "ns=2;s=" + path, NewNodeID: "ns=2;i=4711", OldNodeIDURI: "nsu=" + plantURI + ";s=" + path, NewNodeIDURI: "nsu=" + plantURI + ";i=4711"}}
+			if !slices.Equal(out.Diff.IDChanged, want) || strings.Join(out.Failed, ",") != "id_changed" || !strings.Contains(strings.Join(out.Notes, " "), "does not prove that the same sensor") {
+				t.Errorf("want both node ids, and no word on the sensor: %+v", out)
 			}
 		}},
+		{name: "another node id, not asked", args: []string{"--fail-on", "added,removed,changed", "base.json", "rebound.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+			if out.Counts["id_changed"] != 1 {
+				t.Errorf("want it listed: %+v", out)
+			}
+		}},
+		// one more variable in front of a server that numbers them in order
+		{name: "numbers shifted", args: []string{"numbered.json", "numbered-shifted.json"}, code: 1, reason: "source.node_changed", fields: []string{"data_type", "access_level", "user_access_level"}, check: func(t *testing.T, out diffOutput) {
+			if len(out.Diff.Added) != 1 || out.Diff.Added[0].BrowseName != "FillLevel" || len(out.Diff.Removed)+len(out.Diff.Unresolved) != 0 || len(out.Diff.IDChanged) != 3 || len(out.Diff.IDReused) != 3 {
+				t.Errorf("want FillLevel added, three variables with another node id and three node ids reused: %+v", out.Diff)
+			}
+			if c := out.Diff.Changed[0]; !strings.HasSuffix(c.BrowsePath, ".MeltPressureBar") || c.NodeID != "ns=2;i=1003" || !strings.HasSuffix(out.Diff.Changed[1].BrowsePath, ".SetpointC") {
+				t.Errorf("the fields belong to the path: %+v", out.Diff.Changed)
+			}
+			if strings.Join(out.Failed, ",") != "added,changed,id_changed,id_reused,write_lost" || out.Counts["write_lost"] != 1 {
+				t.Errorf("failed %v, counts %v", out.Failed, out.Counts)
+			}
+		}},
+		{name: "numbers shifted, only a reused node id matters", args: []string{"--fail-on", "id_reused", "numbered.json", "numbered-shifted.json"}, code: 1},
+		{name: "numbers shifted, only removed matters", args: []string{"--fail-on", "removed", "numbered.json", "numbered-shifted.json"}, code: 0, check: func(t *testing.T, out diffOutput) {}},
+		{name: "renamed", args: []string{"base.json", "renamed.json"}, code: 1, reason: "source.node_changed", fields: []string{"browse_name", "browse_path"}, check: func(t *testing.T, out diffOutput) {
+			if strings.Join(out.Failed, ",") != "changed" || out.Counts["changed"] != 1 {
+				t.Errorf("want one variable changed: %+v", out)
+			}
+		}},
+		{name: "same path twice, nothing changed", args: []string{"same-path.json", "same-path.json"}, code: 0},
 		{name: "identical", args: []string{"base.json", "base.json"}, code: 0},
 		// (2)
 		{name: "removed", args: []string{"base.json", "removed.json"}, code: 1, reason: "source.node_removed"},
@@ -328,8 +388,8 @@ func TestDiffFixtures(t *testing.T) {
 		// write access: a loss fails by default, whether the server or only
 		// this session lost it; a gain is listed and noted
 		{name: "write access gained", args: []string{"base.json", "access.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
-			if out.Counts["access"] != 2 || out.Counts["write_lost"] != 0 || !strings.Contains(strings.Join(out.Notes, " "), "1 variable(s) can now be written") {
-				t.Errorf("want two access changes and a note: %+v", out)
+			if out.Counts["access"] != 1 || out.Counts["write_lost"] != 0 || !strings.Contains(strings.Join(out.Notes, " "), "1 variable(s) can now be written") {
+				t.Errorf("want one variable with an access change and a note: %+v", out)
 			}
 		}},
 		{name: "write access lost", args: []string{"access.json", "base.json"}, code: 1, fields: []string{"access_level", "user_access_level"}, check: func(t *testing.T, out diffOutput) {
@@ -338,7 +398,7 @@ func TestDiffFixtures(t *testing.T) {
 			}
 		}},
 		{name: "read access lost", args: []string{"base.json", "read-lost.json"}, code: 1, fields: []string{"access_level", "user_access_level"}, check: func(t *testing.T, out diffOutput) {
-			if strings.Join(out.Failed, ",") != "read_lost" || out.Counts["read_lost"] != 2 || out.Counts["access"] != 0 {
+			if strings.Join(out.Failed, ",") != "read_lost" || out.Counts["read_lost"] != 1 || out.Counts["access"] != 0 {
 				t.Errorf("want read_lost only: %+v", out)
 			}
 		}},
@@ -513,6 +573,60 @@ func TestDiffLeavesUserRightsUndecided(t *testing.T) {
 	}
 }
 
+// What cannot be told is said so. With the default list it is a change like
+// the others; when only other kinds are asked for, one of them may be behind
+// it, so the answer is exit 2 and not "no such change".
+func TestDiffNamesWhatIsUnresolved(t *testing.T) {
+	const line = "Plant.Line01.Extruder01."
+	for _, c := range []struct{ old, new, failed, reason, text string }{
+		{"numbered.json", "numbered-unclear.json", "added,id_changed,id_reused,removed,unresolved", snapshotfile.ReasonSameNodeID,
+			"? ns=2;i=1003 was " + line + "SetpointC, now " + line + "SetC: renamed, or the node id went to another variable (unresolved)\n"},
+		{"same-path.json", "same-path-renumbered.json", "unresolved", snapshotfile.ReasonSamePath,
+			"? " + line + "Spare: ns=2;i=1001, ns=2;i=1002 -> ns=2;i=1011, ns=2;i=1012: several variables have this path, so it cannot be told which got which node id (unresolved)\n"},
+	} {
+		out, code := diffJSON(t, c.old, c.new)
+		if code != 1 || strings.Join(out.Failed, ",") != c.failed || len(out.Undecided)+len(out.Problems) != 0 || len(out.Diff.Unresolved) != 1 || out.Diff.Unresolved[0].Reason != c.reason {
+			t.Errorf("%s: exit %d: %+v", c.new, code, out)
+		}
+		if text, _, _ := diffRun(t, c.old, c.new); !strings.Contains(text, c.text) {
+			t.Errorf("%s: want %q in\n%s", c.new, c.text, text)
+		}
+		out, code = diffJSON(t, "--fail-on", "shape,write_lost", c.old, c.new)
+		if code != 2 || len(out.Failed) != 0 || strings.Join(out.Undecided, ",") != "shape,write_lost" || len(out.Problems) != 1 || out.Problems[0].Code != snapshotfile.ProblemUnresolved {
+			t.Errorf("%s, others asked: exit %d: %+v", c.new, code, out)
+		}
+		out, code = diffJSON(t, "--fail-on", "shape,write_lost", "--allow-incomplete", c.old, c.new)
+		if code != 0 || len(out.Diff.Unresolved) != 1 || !strings.Contains(strings.Join(out.Notes, " "), "compared despite: it cannot be told which variable became which") {
+			t.Errorf("%s, --allow-incomplete: exit %d: %+v", c.new, code, out)
+		}
+	}
+}
+
+// The lines of a renumbered server, as they are read: which one is new, where
+// the others went, what an old node id names now.
+func TestDiffTextOfShiftedNumbers(t *testing.T) {
+	stdout, _, code := diffRun(t, "numbered.json", "numbered-shifted.json")
+	_, body, _ := strings.Cut(stdout, "\n\n")
+	body = strings.NewReplacer("Plant.Line01.Extruder01.", "", "nsu="+plantURI+";", "nsu;").Replace(body)
+	want := `+ FillLevel Double nsu;i=1001
+~ MeltPressureBar node_id: ns=2;i=1002 -> ns=2;i=1003 (id_changed) nsu;i=1003
+~ MeltPressureBar data_type: "Double" -> "Float" (changed) nsu;i=1003
+~ MeltTempC node_id: ns=2;i=1001 -> ns=2;i=1002 (id_changed) nsu;i=1002
+~ SetpointC node_id: ns=2;i=1003 -> ns=2;i=1004 (id_changed) nsu;i=1004
+~ SetpointC access_level: 3 rw -> 1 r- (write_lost) nsu;i=1004
+~ SetpointC user_access_level: 3 rw -> 1 r- (write_lost) nsu;i=1004
+! ns=2;i=1001 was MeltTempC, now FillLevel (id_reused) nsu;i=1001
+! ns=2;i=1002 was MeltPressureBar, now MeltTempC (id_reused) nsu;i=1002
+! ns=2;i=1003 was SetpointC, now MeltPressureBar (id_reused) nsu;i=1003
+
+1 added, 3 id_changed, 3 id_reused, 1 changed, 1 write_lost
+exit 1: added, changed, id_changed, id_reused, write_lost
+`
+	if got := regexp.MustCompile(` {2,}`).ReplaceAllString(body, " "); code != 1 || got != want {
+		t.Errorf("exit %d:\n%s\nwant\n%s", code, got, want)
+	}
+}
+
 // (2) The removed node is named; (3) the change names the field.
 func TestDiffNamesTheNodes(t *testing.T) {
 	out, _ := diffJSON(t, "base.json", "removed.json")
@@ -535,16 +649,17 @@ func TestDiffNamesTheNodes(t *testing.T) {
 	}
 }
 
-// (8) A changed namespace URI changes every key below the roots: the nodes
-// are removed and added, and the namespaces are named.
+// (8) A changed namespace URI changes every node id and every path in URI
+// form. What the server shows as path stayed, so the variables keep their
+// partners, and the namespaces are named.
 func TestDiffNamesChangedNamespaces(t *testing.T) {
 	out, code := diffJSON(t, "base.json", "namespace-uri.json")
 	if code != 1 || len(out.Namespaces.Added) != 1 || out.Namespaces.Added[0] != "urn:trailsource:sim:opcua:v2" ||
 		len(out.Namespaces.Removed) != 1 || out.Namespaces.Removed[0] != plantURI {
 		t.Fatalf("exit %d namespaces %+v", code, out.Namespaces)
 	}
-	if len(out.Diff.Added) != 5 || len(out.Diff.Removed) != 5 {
-		t.Fatalf("added %d removed %d", len(out.Diff.Added), len(out.Diff.Removed))
+	if len(out.Diff.Added)+len(out.Diff.Removed) != 0 || len(out.Diff.IDChanged) != 5 || len(out.Diff.Changed) != 5 || out.Diff.Changed[0].Field != "normalized_path" || strings.Join(out.Failed, ",") != "changed,id_changed" {
+		t.Fatalf("want five variables with another node id and path in URI form: %+v", out.Diff)
 	}
 	stdout, _, _ := diffRun(t, "base.json", "namespace-uri.json")
 	if !strings.Contains(stdout, "+ namespace urn:trailsource:sim:opcua:v2") || !strings.Contains(stdout, "- namespace "+plantURI) {
@@ -642,11 +757,11 @@ func TestDiffTextOutput(t *testing.T) {
 		t.Fatalf("changed:\n%s", stdout)
 	}
 	stdout, _, _ = diffRun(t, "access.json", "read-lost.json")
-	if !strings.Contains(stdout, `access_level: 3 rw -> 0 -- (read_lost,write_lost) nsu=`) || !strings.Contains(stdout, "\n2 read_lost, 2 write_lost\n") {
+	if !strings.Contains(stdout, `access_level: 3 rw -> 0 -- (read_lost,write_lost) nsu=`) || !strings.Contains(stdout, "\n1 read_lost, 1 write_lost\n") {
 		t.Fatalf("lost rights:\n%s", stdout)
 	}
 	stdout, _, code = diffRun(t, "base.json", "access.json")
-	if code != 0 || !strings.HasSuffix(stdout, "\n2 access\nexit 0: none of these is in --fail-on added,changed,read_lost,removed,shape,write_lost\n") {
+	if code != 0 || !strings.HasSuffix(stdout, "\n1 access\nexit 0: none of these is in --fail-on added,changed,id_changed,id_reused,read_lost,removed,shape,unresolved,write_lost\n") {
 		t.Fatalf("a listed change that does not fail: exit %d\n%s", code, stdout)
 	}
 	stdout, _, code = diffRun(t, "base.json", "reordered-renumbered.json")

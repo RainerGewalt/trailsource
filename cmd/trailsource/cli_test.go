@@ -172,7 +172,6 @@ func TestSnapshotOutDoesNotOverwrite(t *testing.T) {
 	}
 }
 
-// The shipped minimal configuration loads: four values, no broker settings.
 func TestBrowseHelpSaysReadOnly(t *testing.T) {
 	_, stderr, code := runCLI(t, t.TempDir(), "browse", "--help")
 	if code != 0 || !strings.Contains(stderr, "never writes, calls methods or subscribes") || !strings.Contains(stderr, "--snapshot-out") {

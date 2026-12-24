@@ -46,8 +46,18 @@ archives:
       - LICENSE
       - NOTICE
       - README.md
+      - SECURITY.md
       - docs/CONNECT_YOUR_SERVER.md
       - docs/COMPARE_INTERFACES.md
+      # What these documents link to (cmd/trailsource/archive_test.go).
+      - docs/RECORD_MAPPING.md
+      - docs/ARCHITECTURE.md
+      - docs/what-changed-in-my-opc-ua-data-source.md
+      - docs/screenshots/report-server-restart.png
+      - docs/brand/trailsource-mark.svg
+      # Two files to fill in for a server with a login or encryption.
+      - configs/browse-login.yaml
+      - configs/browse-secured.yaml
       # Two snapshots to try "trailsource diff" without a server.
       - examples/interface-diff/*.json
       # Full licence texts of the linked modules, the Go standard library

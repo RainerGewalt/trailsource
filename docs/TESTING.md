@@ -227,10 +227,33 @@ Recorded controls:
   with a level that lost both rights given one kind only, `TestDiffFixtures`;
   with the loss of a named user taken as certain, or no doubt raised by an
   unread level or another kind of login, `TestDiffLeavesUserRightsUndecided`.
-- Namespace index and node id: with the new index not found or not named,
-  `TestLostRightsOfARunningServer` and `TestDiffFixtures` fail; with a
-  variable that kept its path under another node id not named,
-  `TestDiffFixtures`.
+- Namespace index: with the new index not found or not named,
+  `TestLostRightsOfARunningServer` and `TestDiffFixtures` fail.
+- Node ids given out anew: `TestMatch` holds the cases, and
+  `TestMatchLosesNoVariable` checks on 5000 generated pairs of servers that
+  every variable is in the result once, in any order of the nodes and in both
+  directions. Without the pairing by path, with a path
+  that several variables share taken for unique, with the same node id always
+  or never taken for the same variable, with reuse not reported, or with
+  shared paths listed as added and removed, `TestMatch` fails, and
+  `TestDiffFixtures` or `TestDiffNamesWhatIsUnresolved` with it.
+- Logins and encryption: `TestNextStep` holds one case per refusal. It fails
+  when a server that refuses TrailSource's own certificate or an anonymous
+  session gets the line of another refusal, or an address that does not answer
+  a hint at `endpoints`; `TestBrowseConfigurations` when the missing own
+  certificate is not named before connecting;
+  `TestLoadForBrowseNeedsTheSourceOnly` when `run` accepts a file without
+  `site`; `TestLoadForBrowseTakesTheCommandLineFirst` when a file hides
+  `--root` or a limit. The whole
+  way (missing certificate, server certificate refused, own certificate
+  refused by the trust list of the server, snapshot) was run once, on
+  2026-12-24, against an asyncua 3.0.0 server that accepts only encrypted
+  sessions with a login, and the login without encryption and the refusals
+  against two more. These servers are not part of the test suite.
+- Windows: the binaries for Windows are cross-compiled and vetted here, not
+  run. `TestSecretFileByOperatingSystem` covers the rule for the password file
+  on Linux by passing the name of the system; it fails when Windows refuses
+  the file, or when any other system accepts one that others can read.
 - What `browse` prints: with `r` as the default for every variable, an unread
   right shown as `--`, unread rights known only with `--snapshot-out`, or node
   ids with the index, `TestBrowseShowsRights` fails; with the objects below

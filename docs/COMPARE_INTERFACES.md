@@ -25,7 +25,7 @@ note the namespace urn:example:extruder moved from index 2 to 3: a client that s
 ~ Plant.Extruder.RecipeId                                      access_level: 3 rw -> 1 r- (write_lost) nsu=urn:example:extruder;s=Plant.Extruder.RecipeId
 ~ Plant.Extruder.RecipeId                                      user_access_level: 3 rw -> 1 r- (write_lost) nsu=urn:example:extruder;s=Plant.Extruder.RecipeId
 
-1 added, 1 removed, 1 changed, 2 shape, 1 read_lost, 2 write_lost
+1 added, 1 removed, 1 changed, 1 shape, 1 read_lost, 1 write_lost
 exit 1: added, changed, read_lost, removed, shape, write_lost
 ```
 
@@ -35,8 +35,11 @@ program, and as files in `examples/interface-diff`:
 
 | Line | Meaning | Fails by default |
 |---|---|---|
-| `-` | the variable is gone | yes (`removed`) |
+| `-` | the variable is gone: neither its path nor its node id is there | yes (`removed`) |
 | `+` | the variable is new | yes (`added`) |
+| `~ ... (id_changed)` | the path has another node id | yes |
+| `! ... (id_reused)` | the node id names another variable now | yes |
+| `? ... (unresolved)` | it cannot be told which variable became which | yes |
 | `~ ... (changed)` | another data type, name, path or node class | yes |
 | `~ ... (shape)` | single value to array or back, or another array size | yes |
 | `~ ... (read_lost)` | the variable can no longer be read | yes |
@@ -48,11 +51,72 @@ program, and as files in `examples/interface-diff`:
 An access right is shown as the server's number and in letters: `rw` read
 and write, `r-` read only, `-w` write only, `--` neither.
 
-`--fail-on` names the kinds that make `diff` exit 1, for example
-`--fail-on removed,changed,shape,read_lost,write_lost` when new variables are
-fine. `access` includes `read_lost` and `write_lost`. The last line names the
-exit code and what caused it. `--json` prints the same result for other
-tools.
+The line before the last counts variables, not lines. The last one names the
+exit code and what caused it:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | no change of the kinds in `--fail-on` |
+| 1 | such a change |
+| 2 | the files cannot be compared, no change was found but something is `undecided`, or a usage error; the message says why |
+
+`--fail-on` names the kinds that make `diff` exit 1; default are all but
+`access`. When new variables are fine, leave out `added`:
+`--fail-on removed,id_changed,id_reused,unresolved,changed,shape,read_lost,write_lost`.
+A client that looks its variables up by path can leave out `id_changed` and
+`id_reused` as well. `access` includes `read_lost` and `write_lost`.
+
+### Another node id
+
+Many controllers number their variables in order. One more variable in front,
+and every number after it belongs to another variable. A client that stored
+the numbers then reads wrong values without any error. `diff` pairs the
+variables by path and names both sides. With two files of the repository:
+
+```sh
+trailsource diff testdata/diff/numbered.json testdata/diff/numbered-shifted.json
+```
+
+```
+old  testdata/diff/numbered.json  (taken 2026-12-19T12:00:00.000Z, 3 variables)
+new  testdata/diff/numbered-shifted.json  (taken 2026-12-19T12:00:00.000Z, 4 variables)
+note 3 variable(s) have the same path and another node id: a client that stored the old one gets an error or, where it is reused, another variable's value without an error. The path is a name; it does not prove that the same sensor is behind it
+
++ Plant.Line01.Extruder01.FillLevel                            Double nsu=urn:trailsource:sim:opcua;i=1001
+~ Plant.Line01.Extruder01.MeltPressureBar                      node_id: ns=2;i=1002 -> ns=2;i=1003 (id_changed) nsu=urn:trailsource:sim:opcua;i=1003
+~ Plant.Line01.Extruder01.MeltPressureBar                      data_type: "Double" -> "Float" (changed) nsu=urn:trailsource:sim:opcua;i=1003
+~ Plant.Line01.Extruder01.MeltTempC                            node_id: ns=2;i=1001 -> ns=2;i=1002 (id_changed) nsu=urn:trailsource:sim:opcua;i=1002
+~ Plant.Line01.Extruder01.SetpointC                            node_id: ns=2;i=1003 -> ns=2;i=1004 (id_changed) nsu=urn:trailsource:sim:opcua;i=1004
+~ Plant.Line01.Extruder01.SetpointC                            access_level: 3 rw -> 1 r- (write_lost) nsu=urn:trailsource:sim:opcua;i=1004
+~ Plant.Line01.Extruder01.SetpointC                            user_access_level: 3 rw -> 1 r- (write_lost) nsu=urn:trailsource:sim:opcua;i=1004
+! ns=2;i=1001                                                  was Plant.Line01.Extruder01.MeltTempC, now Plant.Line01.Extruder01.FillLevel (id_reused) nsu=urn:trailsource:sim:opcua;i=1001
+! ns=2;i=1002                                                  was Plant.Line01.Extruder01.MeltPressureBar, now Plant.Line01.Extruder01.MeltTempC (id_reused) nsu=urn:trailsource:sim:opcua;i=1002
+! ns=2;i=1003                                                  was Plant.Line01.Extruder01.SetpointC, now Plant.Line01.Extruder01.MeltPressureBar (id_reused) nsu=urn:trailsource:sim:opcua;i=1003
+
+1 added, 3 id_changed, 3 id_reused, 1 changed, 1 write_lost
+exit 1: added, changed, id_changed, id_reused, write_lost
+```
+
+`FillLevel` is new. The others kept their path and got another node id (`~`);
+their fields are compared by path, so the data type and the lost right stand
+with the right variable. The `!` lines say what an old node id reaches now.
+
+The rules, in this order:
+
+1. The same node id and the same path: the same variable.
+2. The same path, if only one variable has it in each snapshot: `id_changed`.
+3. The same node id with another path: renamed or moved, listed as `changed`
+   with `browse_path`. Where the server gives its node ids out anew, this
+   proves nothing, and it is `unresolved`.
+4. Several variables with one path and new node ids are `unresolved`.
+
+A path is a name. That it stayed does not prove that the same sensor is
+behind it, and a snapshot holds no values to check that against.
+
+If you leave `unresolved` out of `--fail-on`, `diff` exits 2 instead of
+claiming that none of the other kinds is behind it.
+
+### Lost rights
 
 The server states two rights for every variable: `access_level` is what it
 allows in general, `user_access_level` what it allowed this session. `diff`
@@ -77,11 +141,25 @@ it reaches another node, or none. `diff` therefore names every namespace
 whose index changed in a `note` line and in `--json` under
 `namespaces.renumbered`, with `uri`, `old_index` and `new_index`.
 
-| Exit code | Meaning |
+### For other tools: `--json`
+
+| Member | Content |
 |---|---|
-| 0 | no change of the kinds in `--fail-on` |
-| 1 | such a change |
-| 2 | the files cannot be compared, no change was found but something is `undecided`, or a usage error; the message says why |
+| `failed`, `undecided` | the kinds that made it exit 1, and those left open |
+| `counts` | variables by kind; every kind is there, also with 0 |
+| `diff.added`, `diff.removed` | the variables |
+| `diff.id_changed` | `browse_path`, `old_node_id`, `new_node_id` |
+| `diff.id_reused` | `node_id`, `old_browse_path`, `new_browse_path` |
+| `diff.unresolved` | `reason` (`same_path` or `same_node_id`), and `old` and `new`, each a list of `node_id` and `browse_path` |
+| `diff.changed` | one entry per field: `browse_path`, `node_id`, `field`, `old`, `new`, `kinds` |
+| `namespaces` | `added`, `removed`, `renumbered` |
+| `notes`, `problems` | what the text output shows as `note` and `undecided` |
+
+Node ids are written as the server does (`ns=2;i=1001`); the members ending in
+`_uri` hold them with the namespace URI. `reason_code` is the code that a
+record of `trailsource run` would carry for such a change
+(`source.node_removed`, `source.node_changed` or `source.node_added`, the
+first that applies).
 
 ## Your own server
 
@@ -125,17 +203,85 @@ matter, name their folder with `--root`.
 ### Encryption or a login
 
 The address form opens an anonymous session without encryption and takes no
-password. For anything else write a configuration, as in steps 1 to 4 of
-[Connect your OPC UA server](CONNECT_YOUR_SERVER.md), and use
+password. `trailsource endpoints opc.tcp://192.0.2.10:4840` lists what the
+server accepts. For anything but `None` with `anonymous`, write a small file.
 
-```sh
-trailsource browse --config my-server.yaml --snapshot-out before.json
+A login (`configs/browse-login.yaml`):
+
+```yaml
+# A login with user name and password, for "trailsource browse --config".
+# The password is sent encrypted only if the server asks for that; prefer
+# browse-secured.yaml wherever the server offers it.
+source:
+  endpoint: opc.tcp://192.0.2.10:4840
+  auth: username
+  username: "${TRAILSOURCE_OPCUA_USERNAME}"
+  password: "${TRAILSOURCE_OPCUA_PASSWORD}"
 ```
 
-`trailsource endpoints opc.tcp://192.0.2.10:4840` lists what the server
-offers. The snapshot records how the session was secured, but no user name,
-password, certificate or key, also when the configured address holds one. It does hold the server's address and all
-variable names: treat it like other plant documentation.
+An encrypted session with a login (`configs/browse-secured.yaml`):
+
+```yaml
+# An encrypted session with a login, for "trailsource browse --config".
+# "trailsource endpoints <address>" lists the policies, modes and logins that
+# the server accepts. For an anonymous session leave out the last three lines.
+source:
+  endpoint: opc.tcp://192.0.2.10:4840
+  security_policy: Basic256Sha256
+  security_mode: SignAndEncrypt
+  pki_dir: pki
+  auth: username
+  username: "${TRAILSOURCE_OPCUA_USERNAME}"
+  password: "${TRAILSOURCE_OPCUA_PASSWORD}"
+```
+
+Set the two variables and browse; every option of the address form works here
+too:
+
+```sh
+export TRAILSOURCE_OPCUA_USERNAME=reader
+read -rs TRAILSOURCE_OPCUA_PASSWORD && export TRAILSOURCE_OPCUA_PASSWORD
+trailsource browse --config browse-login.yaml --snapshot-out before.json
+```
+
+With encryption both sides have to trust each other's certificate once:
+
+```sh
+trailsource gen-cert --uri urn:trailsource:my-client --pki pki
+trailsource browse --config browse-secured.yaml   # 1: refuses the server's certificate and says where the copy is
+# compare its thumbprint with the server's, then move it from pki/rejected to pki/trusted/certs
+trailsource browse --config browse-secured.yaml   # 2: the server refuses TrailSource's certificate
+# have pki/own/certs/client.der trusted on the server
+trailsource browse --config browse-secured.yaml --snapshot-out before.json
+```
+
+After each refusal a line `browse: next: ...` says whose certificate or login
+it was and what to do. The details are in
+[Connect your OPC UA server](CONNECT_YOUR_SERVER.md), steps 1 to 4. Use an
+account that can only read.
+
+The snapshot records how the session was secured, but no user name, password,
+certificate or key, also when the configured address holds one. It does hold
+the server's address and all variable names: treat it like other plant
+documentation.
+
+### On Windows
+
+Unpack the zip file, open a terminal in that folder (right click in the
+Explorer, "Open in Terminal") and write `.\trailsource.exe` instead of
+`trailsource`. A double click only flashes a window: it is a command line
+program. In PowerShell:
+
+```powershell
+.\trailsource.exe diff --example
+.\trailsource.exe browse opc.tcp://192.0.2.10:4840 --root "nsu=urn:example:extruder;s=Plant" --snapshot-out before.json
+$env:TRAILSOURCE_OPCUA_USERNAME = "reader"
+$env:TRAILSOURCE_OPCUA_PASSWORD = "..."
+.\trailsource.exe browse --config browse-login.yaml --snapshot-out before.json
+$LASTEXITCODE   # the exit code of the last command
+```
+
+Keep the quotes around a node id: it holds a `;`.
 
 ## Between FAT and SAT
 
@@ -146,17 +292,10 @@ one with the same login and options. The server address may differ.
 A snapshot shows what the server offered at that moment. It is not signed,
 and who can edit the file can also adjust its checksum.
 
-If every variable is reported as removed and added at once, look at the
-`namespace` lines at the end: some servers build the namespace URI from the
-host name, so the same project on another controller has another URI.
-TrailSource then sees other variables. A `note` says how many kept their path
-and got another node id, and names one of them.
-
-A controller that numbers its variables in order gives the old numbers to
-other variables when one is added. No node id disappears then, so there is no
-such note: `diff` lists every number that names another variable now, with
-`browse_path` from the old to the new one, and exits 1. A client that stored
-the numbers reads the other variable without an error.
+If every variable has another node id, look at the `namespace` lines at the
+end: some servers build the namespace URI from the host name, so the same
+project on another controller has another URI. `diff` still pairs the
+variables by path and lists `node_id` and `normalized_path` for each.
 
 ## In an automated test
 
@@ -182,8 +321,34 @@ trailsource diff baseline.json current.json
 - `--root` leaves out the server's own nodes, which change with its version.
 - `browse` exits 1 when it got no snapshot. `|| exit 2` keeps that apart from
   the 1 of `diff`, which means a change. `diff` exits 2 when it cannot decide.
-- Without Go, take the binary from the release archive and check it against
-  `checksums.txt`, or use the container image.
+
+Without Go, take the binary from the release instead of `go install`:
+
+```sh
+version=0.2.0 file=trailsource_0.2.0_linux_amd64.tar.gz
+url=https://github.com/RainerGewalt/trailsource/releases/download/v$version
+curl -fsSLO "$url/$file"
+curl -fsSL "$url/checksums.txt" | sha256sum --check --ignore-missing
+tar -xzf "$file" trailsource   # then ./trailsource, or move it into the PATH
+```
+
+The same in an existing test suite, here with pytest and a fixture
+`server_url` that starts your server:
+
+```python
+import shutil
+import subprocess
+
+
+def test_interface_is_unchanged(server_url, tmp_path):
+    trailsource = shutil.which("trailsource")
+    assert trailsource, "trailsource is not installed"  # no skip: that would look like "unchanged"
+    now = tmp_path / "now.json"
+    subprocess.run([trailsource, "browse", server_url, "--wait", "30s",
+                    "--root", "nsu=urn:example:extruder;s=Plant", "--snapshot-out", now], check=True)
+    diff = subprocess.run([trailsource, "diff", "baseline.json", now], capture_output=True, text=True)
+    assert diff.returncode == 0, diff.stdout + diff.stderr
+```
 
 After an intended change, take the baseline again with the same options and
 commit it together with the change:
@@ -214,22 +379,26 @@ The checksum covers the NodeId, the path in URI form, the node class and the
 data type of every variable. Other edits, for example of an access right, pass
 it, so keep baselines under version control.
 
-Three causes leave one question open. The comparison is printed with an
+Four causes leave a question open. The comparison is printed with an
 `undecided` line, and the exit code is 2 unless a certain change makes it 1.
 They count only while the kind they concern is in `--fail-on`: `read_lost` and
-`write_lost` for the first two, `shape` for the last. With `access` in the
-list, the first two concern every change of a right, not only a loss.
+`write_lost` for the first two, `shape` for the third. With `access` in the
+list, the first two concern every change of a right, not only a loss. The
+last one concerns every kind, and only while `unresolved` is not in the list.
 
 | Reason | Cause | Remedy |
 |---|---|---|
 | `user_context` | the logins differ in kind and the first one could read or write something; or only the session lost the right and it is not known to be the same user | same login for both; `--allow-incomplete` if it was the same user |
 | `access_unread` | the server did not return the rights of a variable that may have been readable or writable | try again; an account that may read them; a `--root` without these nodes |
 | `shape_unread` | the server failed to return the array form or the array size of a variable | try again; `--fail-on` without `shape` if the server never returns it |
+| `unresolved` | it cannot be told which variable became which | look at the `?` lines; `unresolved` in `--fail-on` makes them a change like the others |
 
 ## What a comparison does not show
 
 - **When** something changed, and what was in between. `trailsource run`
   records that.
+- **Which sensor is behind a variable.** Paths and node ids are what the
+  server calls things.
 - **Values.** Only the interface is compared, not setpoints, scaling, units
   or meaning. A variable that keeps its name and type but now counts in
   another unit is not reported.

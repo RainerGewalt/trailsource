@@ -108,20 +108,13 @@ func LeftOpen(oldF, newF *File, kinds []string) Undecided {
 	}
 	oldItems, _ := split(oldF.Items)
 	newItems, _ := split(newF.Items)
-	oldByKey := make(map[string]Item, len(oldItems))
-	for _, it := range oldItems {
-		oldByKey[it.Key()] = it
-	}
+	m := match(oldItems, newItems)
 	out := Undecided{Unattributed: map[string]int{}}
 	open, held, unreadLoss := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var unread, userOnly, noShape []string
-	common := false
-	for _, it := range newItems {
-		prev, both := oldByKey[it.Key()]
-		if !both {
-			continue
-		}
-		common = true
+	common := len(m.pairs) > 0
+	for _, p := range m.pairs {
+		prev, it := p.old, p.new
 		for _, r := range rights {
 			held[r.lost] = held[r.lost] || asked[r.lost] && mayHold(oldF, prev, FieldUserAccessLevel, r.bit)
 		}
@@ -199,6 +192,18 @@ func LeftOpen(oldF, newF *File, kinds []string) Undecided {
 	}
 	if len(noShape) > 0 {
 		out.Problems = append(out.Problems, Problem{Code: ProblemShapeUnread, Incomplete: true, Detail: "the array form could not be read, so it cannot be told whether it changed: " + some(noShape)})
+	}
+	// With unresolved among the kinds, these entries fail like every other
+	// certain change. Without it, they may hide any of the kinds asked for.
+	if len(m.unresolved) > 0 && !asked[KindUnresolved] {
+		var which []string
+		for _, u := range m.unresolved {
+			which = append(which, u.String())
+		}
+		out.Problems = append(out.Problems, Problem{Code: ProblemUnresolved, Incomplete: true, Detail: "it cannot be told which variable became which: " + some(which)})
+		for _, k := range kinds {
+			open[k] = true
+		}
 	}
 	for kind, is := range open {
 		if is {

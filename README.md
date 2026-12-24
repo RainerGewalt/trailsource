@@ -11,8 +11,9 @@ array instead of a single value, or no longer be readable or writable. The
 server does not announce it, and the client that depends on it fails later.
 
 TrailSource takes a read-only snapshot of a server's variables and compares
-it with a later one. A server that only renumbered its namespaces or lists
-its nodes in another order counts as unchanged. Use it
+it with a later one. Another order or another namespace index is no change.
+A server that hands out its node ids anew is one: `diff` pairs the variables
+by path and names every node id that reaches another variable now. Use it
 
 - before and after a controller or firmware update,
 - during commissioning, against the agreed state,
@@ -46,11 +47,12 @@ note the namespace urn:example:extruder moved from index 2 to 3: a client that s
 ~ Plant.Extruder.RecipeId                                      access_level: 3 rw -> 1 r- (write_lost) nsu=urn:example:extruder;s=Plant.Extruder.RecipeId
 ~ Plant.Extruder.RecipeId                                      user_access_level: 3 rw -> 1 r- (write_lost) nsu=urn:example:extruder;s=Plant.Extruder.RecipeId
 
-1 added, 1 removed, 1 changed, 2 shape, 1 read_lost, 2 write_lost
+1 added, 1 removed, 1 changed, 1 shape, 1 read_lost, 1 write_lost
 exit 1: added, changed, read_lost, removed, shape, write_lost
 ```
 
-`-` is gone, `+` is new, `~` has changed. `value_rank` from `-1` to `1` is a
+`-` is gone, `+` is new, `~` has changed. A `!` line would name a node id that
+belongs to another variable now, a `?` line what cannot be told. `value_rank` from `-1` to `1` is a
 single value that became an array. `MachineState` can no longer be read by
 this session (`read_lost`), `RecipeId` no longer be written by anyone
 (`write_lost`). The new namespace index is a `note` and no change: it only
@@ -64,6 +66,9 @@ From release 0.2.0 on, one line is enough, with Go or with Docker:
 go run github.com/RainerGewalt/trailsource/cmd/trailsource@v0.2.0 diff --example
 docker run --rm docker.io/rainergewalt/trailsource:0.2.0 diff --example
 ```
+
+On Windows unpack the zip file of the release, open a terminal in that folder
+and run `.\trailsource.exe diff --example`.
 
 Before that release, build it from a clone: `make build` writes
 `bin/trailsource`.
@@ -79,12 +84,14 @@ trailsource diff before.json after.json
 
 `browse` only reads. It also lists the server's namespaces and objects;
 `--root` with one of the node ids it shows limits the comparison to that
-part, usually the plant without the server's own nodes. This short form opens an anonymous session without
-encryption; for Sign, SignAndEncrypt or a login, put the settings in a file
-and use `browse --config`. `diff` works offline and exits 0 for no change, 1
+part, usually the plant without the server's own nodes. This short form opens
+an anonymous session without encryption. For encryption or a login fill in
+`configs/browse-secured.yaml` or `configs/browse-login.yaml` and use
+`browse --config <file>`. `diff` works offline and exits 0 for no change, 1
 for a change and 2, with the reason, when the files do not allow an answer.
 [Compare two states of an OPC UA interface](docs/COMPARE_INTERFACES.md)
-covers secured servers, FAT and SAT, CI, and what a comparison cannot see.
+covers renumbered node ids, secured servers, Windows, FAT and SAT, a test in
+CI, and what a comparison cannot see.
 
 `diff` and `browse` with a server address are new in 0.2.0.
 
@@ -256,7 +263,9 @@ stays with `trailsource verify` and the trail-evidence verifiers.
   configured roots and computes a fingerprint over the sorted normalized
   paths, NodeIds, node classes and data types of every Variable node, so a
   reorder or a renumbered namespace is no change and a rename or move is.
-  Each variable's `entity_key` survives reorders and restarts. The browse
+  Each variable's `entity_key` is derived from its browse path: it survives
+  another order, another node id and a restart, and changes with a rename or
+  a move. The browse
   is batched per group of siblings; against a public demo server over the
   internet it visited 3,213 nodes in 38 s (`docs/INTEROP.md`). Servers
   with thousands of monitored items have not been tested.

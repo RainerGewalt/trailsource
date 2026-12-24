@@ -241,33 +241,60 @@ URI (`nsu=...;s=Plant`), not the index (`ns=2;s=Plant`): an index-form
 root names another node after the server renumbers its namespaces, and the
 same root written in both forms counts as different roots.
 
-**Comparison.** Nodes are matched by NodeId in URI form, so a reordered
-server and a renumbered namespace are no change. Every change has a kind (an
-access level that lost both rights has two), and `--fail-on` (default
-`added,removed,changed,shape,read_lost,write_lost`; an empty list is a usage
-error) names the kinds that make `diff` exit 1:
+**Comparison.** Variables are paired in this order:
+
+1. the same NodeId in URI form and the same path (`browse_path`, or
+   `normalized_path`);
+2. the same path, `normalized_path` before `browse_path`, if exactly one
+   variable has it in each file (`id_changed`);
+3. the same NodeId, if neither of its two paths found a partner in (2): the
+   variable was renamed or moved. In a namespace in which (2) replaced a
+   numeric NodeId, or in which a NodeId names another path than before, this
+   proves nothing and the two are `unresolved` (`same_node_id`).
+
+Variables that share one path and have no partner after (2) on either side
+are `unresolved` (`same_path`). So another order and another namespace index
+are no change, and the fields of a variable are compared with those of the
+variable at the same path. A pair is a statement about names, not about the
+sensor or signal behind them.
+
+Every change has a kind (an access level that lost both rights has two), and
+`--fail-on` (default all but `access`; an empty list is a usage error) names
+the kinds that make `diff` exit 1:
 
 | Kind | Reported when |
 |---|---|
-| `added` / `removed` | the node is only in the new / only in the old file |
-| `changed` | `browse_name`, `browse_path`, `normalized_path`, `node_class` or `data_type` differ |
+| `added` / `removed` | the variable has no partner in the other file and is not `unresolved` |
+| `id_changed` | a pair has another NodeId in URI form |
+| `id_reused` | a NodeId names another path than before and (3) does not pair them |
+| `unresolved` | see above |
+| `changed` | `browse_name`, `browse_path`, `normalized_path`, `node_class` or `data_type` of a pair differ |
 | `shape` | `value_rank` or `array_dimensions` differ (both files must have read them, see Undecided) |
 | `read_lost` | `access_level` or `user_access_level` held CurrentRead (bit 0) and no longer does |
 | `write_lost` | `access_level` or `user_access_level` held CurrentWrite (bit 1) and no longer does |
 | `access` | any other difference of `access_level` or `user_access_level`; `--fail-on access` includes `read_lost` and `write_lost` |
 | `description` | the description differs; listed, never fails |
 
-`--json` prints `diff` in the structure of `payload.diff`, both
-fingerprints, `reason_code` (the inventory reason codes, removed before
-changed before added; `source.node_changed` also for a diff of access
-levels or descriptions only, for which `run` writes no record because the
-fingerprint is the same), `namespaces` (`added`/`removed`: URIs used by the
-items of only one file; `renumbered`: URIs used by both under another index,
-each with `uri`, `old_index` and `new_index`; no change and never a reason to
-fail), `counts` by kind (a change of two kinds counts in both), `fail_on`,
-`failed`, `undecided`, `problems` and `notes`. The fingerprints do not cover
-access levels, array forms and descriptions, so they can be equal although
-`diff` lists changes.
+`run` still compares by NodeId alone: its records and `payload.diff` are
+unchanged.
+
+`--json` prints both fingerprints, `diff`, `reason_code` (the inventory reason
+codes, removed before changed before added; `source.node_changed` also for a
+diff of access levels or descriptions only, for which `run` writes no record
+because the fingerprint is the same), `namespaces` (`added`/`removed`: URIs
+used by the items of only one file; `renumbered`: URIs used by both under
+another index, each with `uri`, `old_index` and `new_index`; no change and
+never a reason to fail), `counts` (variables by kind, for `id_reused` NodeIds
+and for `unresolved` entries; every kind is listed), `fail_on`, `failed`,
+`undecided`, `problems` and `notes`. The members of `diff` are lists, sorted
+by path: `added` and `removed` hold items; `changed` holds one entry per field
+as in `payload.diff.changed`, with `node_id_uri`, `browse_path` and `kinds`;
+`id_changed` holds `browse_path`, `old_node_id`, `new_node_id` and both with
+`_uri`; `id_reused` holds `node_id` as the new file has it, `node_id_uri`,
+`old_browse_path` and `new_browse_path`, sorted by NodeId; `unresolved` holds
+`reason`, `old` and `new`, the latter two lists of `node_id`, `node_id_uri`
+and `browse_path`. The fingerprints do not cover access levels, array forms
+and descriptions, so they can be equal although `diff` lists changes.
 
 **Comparability.** `diff` exits 2 and names the cause when the files
 cannot be compared: another `snapshot_version` or `fingerprint_version`,
@@ -304,6 +331,9 @@ single value in both files; a size that only one of the files states.
 gives no reason to doubt. A state file of `run` has no array form at all
 and says so in a note instead.
 
+An `unresolved` pair may hide any of the other kinds. While `unresolved` is not
+in `--fail-on`, every kind that is there stays open (`unresolved`).
+
 The files are still compared (`comparable` is true): `problems` names the
 cause and `undecided` the kinds. A change that is certain makes the exit code
 1, a lost `access_level` among them; without one it is 2. Usage
@@ -322,6 +352,8 @@ judgement. Typical effects on consumers:
 | Difference | Usual effect |
 |---|---|
 | `removed` | a consumer bound to the node gets no more values |
+| `id_changed` | bindings by NodeId get an error (`BadNodeIdUnknown`); bindings by path survive |
+| `id_reused` | bindings by NodeId get the value of another variable, without an error |
 | `changed` `data_type` | typed consumers fail to decode or convert silently |
 | `shape`, scalar to array (`value_rank` -1 to 1) | typed consumers expect one value and get a list |
 | `changed` `browse_path` (rename or move) | bindings by path or name break; bindings by NodeId may survive |

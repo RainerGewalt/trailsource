@@ -8,11 +8,11 @@ Keep a Changelog; versions follow Semantic Versioning.
 ### Added
 
 - `trailsource diff <old> <new>` compares two snapshot files of a live
-  server without a broker: nodes matched by NodeId with the namespace URI,
-  so a reordered or renumbered server is no change; text output with `+`,
-  `-`, `~` or `--json`; `--fail-on` chooses which kinds of change
-  (`added`, `removed`, `changed`, `shape`, `read_lost`, `write_lost`,
-  `access`; default all but `access`) make it exit 1; exit 2 when the files
+  server without a broker, as text or with `--json`. Another order of the
+  nodes or another namespace index is no change. `--fail-on` chooses which
+  kinds of change (`added`, `removed`, `id_changed`, `id_reused`,
+  `unresolved`, `changed`, `shape`, `read_lost`, `write_lost`, `access`;
+  default all but `access`) make it exit 1; exit 2 when the files
   cannot be compared (truncated, another `max_depth` that a browse
   reached, different skipped nodes, other browse roots, other format
   versions, a fingerprint that does not match the items), with the cause
@@ -28,9 +28,16 @@ Keep a Changelog; versions follow Semantic Versioning.
   makes it 1. The same goes for an array form that could not be read
   (`shape_unread`). A new right to write is listed with a note. A namespace
   that moved to another index is no change and is named in a note and in
-  `--json` (`namespaces.renumbered`), for clients that stored the index; so
-  are variables that kept their path and got another node id. The last line
-  names the exit code and its cause.
+  `--json` (`namespaces.renumbered`), for clients that stored the index. The
+  last line names the exit code and its cause.
+- `diff` pairs variables by their path when a server gave them other node ids,
+  as controllers do that number their variables in order. It lists the new node
+  id of each (`id_changed`), compares the fields of the pair, and names every
+  node id that belongs to another variable now (`id_reused`), where a client
+  that stored it reads a wrong value without an error. Where the path is not
+  unique, or the same node id proves nothing because the server gave them out
+  anew, the variables are listed as `unresolved`. A pair says that the names
+  are the same, not that the same sensor is behind them.
   State files of `run` are accepted as input.
 - `trailsource browse <opc.tcp://...> --snapshot-out <file>` takes a
   snapshot without a configuration file: an anonymous session without
@@ -63,7 +70,15 @@ Keep a Changelog; versions follow Semantic Versioning.
   `--mapping-out` writes. `run`, its records,
   its state files and the fingerprint are unchanged; its browse sends the
   same requests as before.
-- `configs/browse-minimal.yaml`: the four values `browse --config` needs.
+- `browse --config` needs the `source` section only; `site`, `line` and
+  `device` are for `run`. `--root`, `--max-depth`, `--max-nodes` and
+  `--timeout` go before what the file says. `configs/browse-login.yaml` and
+  `configs/browse-secured.yaml` are two files to fill in, also in the release
+  archives.
+- After a failed connection `browse` prints one line with the next step: whose
+  certificate was refused and where it is, a refused login, a server without
+  open or anonymous sessions, an address that does not answer. Without a
+  certificate of its own it names the `gen-cert` command before it connects.
 - `browse` refuses arguments it does not know; it used to ignore them.
 - `browse` shows the rights of the session as `rw`, `r-`, `-w`, `--`, or `??`
   when the server did not return them. Until now every variable without
@@ -114,6 +129,12 @@ Keep a Changelog; versions follow Semantic Versioning.
 
 ### Fixed
 
+- `source.password_file` works on Windows. TrailSource refused every file
+  there, because Windows has no file mode and Go reports each file as readable
+  by all. It now reads the file and logs that it cannot check who may read it.
+  On Linux and macOS a file that group or others can read is still refused.
+- `--timeout 30` says that the unit is missing instead of "parse error".
+- The release archives hold every document that their documents link to.
 - Recording no longer falls behind the source on a slow disk. With three
   disk steps per value, 0.1.4 recorded about 3 values per second on a
   7200 rpm disk against 9.2 per second from the bundled simulator; the

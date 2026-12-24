@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	interfacediff "github.com/RainerGewalt/trailsource/examples/interface-diff"
-	"github.com/RainerGewalt/trailsource/internal/inventory"
 	"github.com/RainerGewalt/trailsource/internal/snapshotfile"
 	"github.com/RainerGewalt/trailsource/internal/status"
 )
@@ -23,9 +22,9 @@ import (
 // defaultFailOn is the snapshot-test semantics of E-05: every difference from
 // the baseline fails, except descriptions and access levels that lost neither
 // read nor write access.
-const defaultFailOn = "added,removed,changed,shape,read_lost,write_lost"
+const defaultFailOn = "added,removed,id_changed,id_reused,unresolved,changed,shape,read_lost,write_lost"
 
-var failKinds = []string{snapshotfile.KindAdded, snapshotfile.KindRemoved, snapshotfile.KindChanged, snapshotfile.KindShape, snapshotfile.KindReadLost, snapshotfile.KindWriteLost, snapshotfile.KindAccess}
+var failKinds = []string{snapshotfile.KindAdded, snapshotfile.KindRemoved, snapshotfile.KindIDChanged, snapshotfile.KindIDReused, snapshotfile.KindUnresolved, snapshotfile.KindChanged, snapshotfile.KindShape, snapshotfile.KindReadLost, snapshotfile.KindWriteLost, snapshotfile.KindAccess}
 
 // diffOutput is the --json document of diff.
 type diffOutput struct {
@@ -34,7 +33,7 @@ type diffOutput struct {
 	OldFingerprint string                   `json:"old_fingerprint"`
 	NewFingerprint string                   `json:"new_fingerprint"`
 	ReasonCode     string                   `json:"reason_code,omitempty"`
-	Diff           *inventory.Diff          `json:"diff,omitempty"`
+	Diff           *snapshotfile.Diff       `json:"diff,omitempty"`
 	Namespaces     *snapshotfile.Namespaces `json:"namespaces,omitempty"`
 	Counts         map[string]int           `json:"counts,omitempty"`
 	FailOn         []string                 `json:"fail_on"`
@@ -59,9 +58,18 @@ func runDiff(args []string, stdout, stderr io.Writer) int {
        trailsource diff --example
 
 Compare two TrailSource snapshot files of a live server (written by
-browse --snapshot-out; state files of run are read as well). Nodes are
-matched by NodeId with the namespace URI, so a reordered or renumbered
-server is no change; a note names a namespace that moved to another index.
+browse --snapshot-out; state files of run are read as well). Variables are
+matched by node id and by browse path. Another order and another namespace
+index are no change; a note names a namespace that moved to another index.
+Another node id for the same path is one:
+
+  + -  the variable is new, or gone
+  ~    a field of it changed; node_id: it has another node id (id_changed)
+  !    this node id names another variable now (id_reused)
+  ?    it cannot be told which variable became which (unresolved)
+
+A path is a name. That it stayed does not prove that the same sensor is
+behind it.
 
 Exit status: 0 no change of the kinds in --fail-on, 1 such a change,
 2 usage error, unreadable file, files that cannot be compared, or no such
@@ -136,9 +144,8 @@ rights or array form that could not be read)
 	for _, n := range res.Namespaces.Renumbered {
 		out.Notes = append(out.Notes, fmt.Sprintf("the namespace %s moved from index %d to %d: a client that stored node ids with ns=%d now reaches other nodes or none; with the namespace URI (nsu=...) they still fit", n.URI, n.OldIndex, n.NewIndex, n.OldIndex))
 	}
-	if n := len(res.Rebound); n > 0 {
-		r := res.Rebound[0]
-		out.Notes = append(out.Notes, fmt.Sprintf("%d variable(s) listed as removed and added kept the path and got another node id, for example %s: %s -> %s", n, r.Path, r.Old, r.New))
+	if n := len(res.Diff.IDChanged); n > 0 {
+		out.Notes = append(out.Notes, fmt.Sprintf("%d variable(s) have the same path and another node id: a client that stored the old one gets an error or, where it is reused, another variable's value without an error. The path is a name; it does not prove that the same sensor is behind it", n))
 	}
 	if res.AccessUnread > 0 {
 		out.Notes = append(out.Notes, fmt.Sprintf("the access rights of %d variable(s) could not be read by at least one of the browses; changes there are not listed", res.AccessUnread))
@@ -153,26 +160,10 @@ rights or array form that could not be read)
 		out.Notes = append(out.Notes, "the server's own diagnostics (Server.ServerDiagnostics: connected sessions, subscriptions) differ; they change with every client and are not compared")
 	}
 	d := res.Diff
-	if d.Added == nil {
-		d.Added = []inventory.Item{}
-	}
-	if d.Removed == nil {
-		d.Removed = []inventory.Item{}
-	}
-	if d.Changed == nil {
-		d.Changed = []inventory.Change{}
-	}
-	out.Diff, out.Namespaces = &d, &res.Namespaces
-	out.Counts = map[string]int{snapshotfile.KindAdded: len(d.Added), snapshotfile.KindRemoved: len(d.Removed)}
-	changedNodes := map[string]bool{}
-	for _, c := range d.Changed {
-		for _, kind := range snapshotfile.Kinds(c) {
-			out.Counts[kind]++
-		}
-		changedNodes[c.NodeID] = true
-	}
+	out.Diff, out.Namespaces, out.Counts = &d, &res.Namespaces, d.Counts()
 	if !d.Empty() {
-		out.ReasonCode = status.Inventory(false, len(d.Added), len(d.Removed), len(changedNodes))
+		changed := len(d.IDChanged) + len(d.IDReused) + len(d.Unresolved) + len(d.Changed)
+		out.ReasonCode = status.Inventory(false, len(d.Added), len(d.Removed), changed)
 	}
 	for _, k := range kinds {
 		if out.Counts[k]-open.Unattributed[k] > 0 {
@@ -292,7 +283,7 @@ func printDiff(w io.Writer, out diffOutput, files []string, loaded [2]*snapshotf
 	switch {
 	case changed:
 		fmt.Fprintln(w)
-		printChanges(w, out, loaded[1])
+		printChanges(w, out)
 	case len(out.Undecided) > 0:
 		fmt.Fprintln(w, "\nno change found")
 	default:
@@ -313,25 +304,41 @@ func printDiff(w io.Writer, out diffOutput, files []string, loaded [2]*snapshotf
 	}
 }
 
-func printChanges(w io.Writer, out diffOutput, newF *snapshotfile.File) {
+func printChanges(w io.Writer, out diffOutput) {
 	d := out.Diff
-	byID := make(map[string]snapshotfile.Item, len(newF.Items)) // a change names the node as the new file does
-	for _, it := range newF.Items {
-		byID[it.NodeID] = it
-	}
+	line := func(mark, what, text string) { fmt.Fprintf(w, "%s %-60s %s\n", mark, safe(what), text) }
 	for _, it := range d.Removed {
-		fmt.Fprintf(w, "- %-60s %s %s\n", safe(it.BrowsePath), safe(it.DataType), safe(it.Key()))
+		line("-", it.BrowsePath, safe(it.DataType)+" "+safe(it.Key()))
 	}
 	for _, it := range d.Added {
-		fmt.Fprintf(w, "+ %-60s %s %s\n", safe(it.BrowsePath), safe(it.DataType), safe(it.Key()))
+		line("+", it.BrowsePath, safe(it.DataType)+" "+safe(it.Key()))
+	}
+	// Both lists are sorted by path and node id: the node id of a variable
+	// comes before its fields.
+	ids := d.IDChanged
+	idsBefore := func(path, id string) {
+		for len(ids) > 0 && ids[0].BrowsePath+"\x00"+ids[0].NewNodeIDURI <= path+"\x00"+id {
+			line("~", ids[0].BrowsePath, fmt.Sprintf("node_id: %s -> %s (%s) %s", safe(ids[0].OldNodeID), safe(ids[0].NewNodeID), snapshotfile.KindIDChanged, safe(ids[0].NewNodeIDURI)))
+			ids = ids[1:]
+		}
 	}
 	for _, c := range d.Changed {
-		it := byID[c.NodeID]
+		idsBefore(c.BrowsePath, c.NodeIDURI)
 		values := fmt.Sprintf("%q -> %q", c.Old, c.New)
-		if before, after, ok := snapshotfile.Levels(c); ok {
+		if before, after, ok := snapshotfile.Levels(c.Change); ok {
 			values = fmt.Sprintf("%d %s -> %d %s", before, snapshotfile.Rights(before), after, snapshotfile.Rights(after))
 		}
-		fmt.Fprintf(w, "~ %-60s %s: %s (%s) %s\n", safe(it.BrowsePath), c.Field, values, strings.Join(snapshotfile.Kinds(c), ","), safe(it.Key()))
+		line("~", c.BrowsePath, fmt.Sprintf("%s: %s (%s) %s", c.Field, values, strings.Join(c.Kinds, ","), safe(c.NodeIDURI)))
+	}
+	if len(ids) > 0 {
+		last := ids[len(ids)-1]
+		idsBefore(last.BrowsePath, last.NewNodeIDURI)
+	}
+	for _, r := range d.IDReused {
+		line("!", r.NodeID, fmt.Sprintf("was %s, now %s (%s) %s", safe(r.OldBrowsePath), safe(r.NewBrowsePath), snapshotfile.KindIDReused, safe(r.NodeIDURI)))
+	}
+	for _, u := range d.Unresolved {
+		fmt.Fprintf(w, "? %s (%s)\n", safe(u.String()), snapshotfile.KindUnresolved)
 	}
 	for _, u := range out.Namespaces.Removed {
 		fmt.Fprintf(w, "- namespace %s\n", safe(u))
