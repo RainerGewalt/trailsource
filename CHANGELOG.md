@@ -104,6 +104,11 @@ Keep a Changelog; versions follow Semantic Versioning.
   machine-readable result (`qualify.json`); `make check-release` checks
   built archives and an image for the licence files. Releases no longer
   depend on a hosted CI service.
+- `docs/VERIFY_A_RELEASE.md` lists the fingerprints of the two release
+  keys and shows how to build the programs of a release again and compare
+  them. The programs in the six archives and in both images of 0.1.5,
+  built again from the tag on another machine, are the published ones bit
+  for bit.
 
 ### Changed
 

@@ -9,6 +9,9 @@ The order is fixed: qualify the commit, build the archives and the image,
 check them, sign, publish, then verify from outside what users will get.
 A step that fails stops the release; nothing after it runs.
 
+What anyone can check about a published release, with the fingerprints of
+the release keys, is in `docs/VERIFY_A_RELEASE.md`.
+
 ## What you need
 
 - git, and the Go that the `go` line of `go.mod` names

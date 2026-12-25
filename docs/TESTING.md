@@ -288,6 +288,13 @@ Recorded controls:
   zone and one CPU, give the same `checksums.txt` with GoReleaser 2.20.6.
   GoReleaser 2.12.5 compresses differently; the tar streams and the
   unpacked files are the same.
+- Rebuild of a release (`docs/VERIFY_A_RELEASE.md`), run on 2026-12-25 for
+  0.1.5 on a machine that had no part in the release: the six programs of
+  the archives and the two of the image, built again from the tag, have the
+  published SHA-256. With another version string, or without `-trimpath`,
+  the program has another one. The five signatures verify with the two
+  keys listed there, with Python `cryptography` and with OpenSSL alone;
+  with one byte added to a file, or the text of another role, they do not.
 
 ## Commands
 
