@@ -67,7 +67,9 @@ namespace under another index changes no variable and is listed once
 Another node id for the same path is a change:
 
   + -  the variable is new, or gone
-  ~    a field of it changed; node_id: it has another node id (id_changed)
+  ~    a field of it changed; node_id: it has another node id (id_changed),
+       except for variables of the server's own administration that it numbers
+       anew at every start; a note counts those
   !    this node id names another variable now (id_reused)
   ?    it cannot be told which variable became which (unresolved)
 

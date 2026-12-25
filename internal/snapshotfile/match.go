@@ -32,6 +32,9 @@ type matching struct {
 //     anew this proves nothing. It does so when (2) found a numeric node id
 //     replaced, or any node id given to another path.
 //
+// Numbers that a server gives its own administration (see isServerNumbered) do
+// not count for (3) once they were given out anew.
+//
 // What (2) and (3) cannot decide is unresolved. The rest was added or removed:
 // neither its path nor its node id leads to a variable of the other file.
 func match(oldItems, newItems []Item) matching {
@@ -106,6 +109,9 @@ func match(oldItems, newItems []Item) matching {
 		j, both := newByKey[it.Key()]
 		if !both || oldDone[i] || newDone[j] {
 			continue
+		}
+		if handedOut[it.NamespaceURI] && isServerNumbered(it) && isServerNumbered(newItems[j]) {
+			continue // the number was given out anew: one is gone, the other new
 		}
 		together[it.Key()] = true
 		if !handedOut[it.NamespaceURI] {

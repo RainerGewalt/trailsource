@@ -447,7 +447,12 @@ func InterfaceSkipped(f *File) []string {
 // start. Variables of the plant are not in it.
 const serverNumberedURI = "http://opcfoundation.org/UA/Diagnostics"
 
-func isServerNumbered(it Item) bool { return it.NamespaceURI == serverNumberedURI }
+// isServerNumbered reports whether it is such a variable: in that namespace,
+// with a number as identifier, and below the Server object.
+func isServerNumbered(it Item) bool {
+	return strings.HasPrefix(it.Key(), "nsu="+serverNumberedURI+";i=") &&
+		(strings.Contains(it.NormalizedPath, uaSegment+"Server/") || strings.HasPrefix(it.NormalizedPath, "i=2253/"))
+}
 
 // split separates the items that describe the interface from the server's
 // diagnostics.
@@ -642,7 +647,7 @@ func Compare(oldF, newF *File) Result {
 	d := Diff{Added: plain(m.added), Removed: plain(m.removed), IDChanged: []IDChanged{}, IDReused: []IDReused{}, Unresolved: append([]Unresolved{}, m.unresolved...), Changed: []Change{}}
 	serverNumbered := 0
 	for _, p := range m.reused {
-		if isServerNumbered(p.new) { // the same key, so the old one is as well
+		if isServerNumbered(p.old) && isServerNumbered(p.new) {
 			continue
 		}
 		d.IDReused = append(d.IDReused, IDReused{NodeID: p.new.NodeID, NodeIDURI: p.new.Key(), OldBrowsePath: p.old.BrowsePath, NewBrowsePath: p.new.BrowsePath})

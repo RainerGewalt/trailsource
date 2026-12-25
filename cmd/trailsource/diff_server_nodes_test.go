@@ -61,6 +61,7 @@ func TestDiffServerNumbersItsOwnNodesAnew(t *testing.T) {
 		{"the same numbers", []snapshotfile.Item{serverItem(5000, "HasSecureElement"), serverItem(5001, "SupportsTransactions"), serverItem(5002, "ProductUri")}, 0, 0, 0, "", ""},
 		{"one gone", []snapshotfile.Item{serverItem(7000, "HasSecureElement"), serverItem(7001, "SupportsTransactions")}, 1, 0, 1, "", "2 variable(s)"},
 		{"one new", []snapshotfile.Item{serverItem(7000, "HasSecureElement"), serverItem(7001, "SupportsTransactions"), serverItem(7002, "ProductUri"), serverItem(7003, "ApplicationUri")}, 1, 1, 0, "", "3 variable(s)"},
+		{"one gone, one new with its number", []snapshotfile.Item{serverItem(5001, "HasSecureElement"), serverItem(5003, "SupportsTransactions"), serverItem(5002, "ApplicationUri")}, 1, 1, 1, "", "2 variable(s)"},
 		{"another data type", func() []snapshotfile.Item {
 			it := serverItem(7001, "SupportsTransactions")
 			it.DataType = "String"
@@ -107,9 +108,26 @@ func TestDiffOtherNodesKeepIDChanged(t *testing.T) {
 			t.Errorf("%s: exit %d, %d id_changed, want 1 and 2", uri, code, len(out.Diff.IDChanged))
 		}
 	}
-	// from the standard's own node ids to the stack's: the known ones are gone
-	out, code := diffItems(t, items("http://opcfoundation.org/UA/", 5000), items(sdkDiagnosticsURI, 7000))
-	if code != 1 || len(out.Diff.IDChanged) != 2 {
-		t.Errorf("into the namespace: exit %d, %d id_changed, want 1 and 2", code, len(out.Diff.IDChanged))
+	// elsewhere in the address space, and with names instead of numbers
+	elsewhere, named := items(sdkDiagnosticsURI, 7000), items(sdkDiagnosticsURI, 7000)
+	elsewhereBefore, namedBefore := items(sdkDiagnosticsURI, 5000), items(sdkDiagnosticsURI, 5000)
+	for i := range elsewhere {
+		for _, it := range []*snapshotfile.Item{&elsewhere[i], &elsewhereBefore[i]} {
+			it.BrowsePath = strings.Replace(it.BrowsePath, "Objects.Server.", "Objects.Plant.", 1)
+			it.NormalizedPath = strings.Replace(it.NormalizedPath, "}Server/", "}Plant/", 1)
+		}
+		named[i].NodeID, namedBefore[i].NodeID = fmt.Sprintf("ns=2;s=new.%d", i), fmt.Sprintf("ns=2;s=old.%d", i)
+	}
+	for name, c := range map[string][2][]snapshotfile.Item{
+		// the standard's own node ids are known to clients
+		"into the namespace":   {items("http://opcfoundation.org/UA/", 5000), items(sdkDiagnosticsURI, 7000)},
+		"out of the namespace": {items(sdkDiagnosticsURI, 5000), items("http://opcfoundation.org/UA/", 7000)},
+		"not below Server":     {elsewhereBefore, elsewhere},
+		"names, not numbers":   {namedBefore, named},
+	} {
+		out, code := diffItems(t, c[0], c[1])
+		if code != 1 || len(out.Diff.IDChanged) != 2 {
+			t.Errorf("%s: exit %d, %d id_changed, want 1 and 2", name, code, len(out.Diff.IDChanged))
+		}
 	}
 }

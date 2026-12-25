@@ -40,13 +40,14 @@ Keep a Changelog; versions follow Semantic Versioning.
   unique, or the same node id proves nothing because the server gave them out
   anew, the variables are listed as `unresolved`. A pair says that the names
   are the same, not that the same sensor is behind them.
+  State files of `run` are accepted as input.
 - `diff` no longer takes the restart of a server for a change when only the
-  node ids in the namespace `http://opcfoundation.org/UA/Diagnostics` are new.
+  numeric node ids in the namespace `http://opcfoundation.org/UA/Diagnostics`
+  below the Server object are new.
   A server built with the OPC UA .NET Standard stack may number variables of
   its own administration there anew at every start. They are paired by path, everything
-  else about them is compared, and a note counts them. In every other namespace
+  else about them is compared, and a note counts them. Everywhere else
   another node id stays `id_changed`.
-  State files of `run` are accepted as input.
 - `diff` compares two snapshots whose `--root` differs in the namespace URI
   only, for a server that builds the URI from its host name or got another one
   with an update. A note names both URIs. The text output names the exchange
