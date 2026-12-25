@@ -257,10 +257,10 @@ variable.
    proves nothing and the two are `unresolved` (`same_node_id`).
 
 Variables that share one path and have no partner after (2) on either side
-are `unresolved` (`same_path`). So another order and another namespace index
-are no change, and the fields of a variable are compared with those of the
-variable at the same path. A pair is a statement about names, not about the
-sensor or signal behind them.
+are `unresolved` (`same_path`). So another order is no change, another
+namespace index changes no variable, and the fields of a variable are
+compared with those of the variable at the same path. A pair is a statement
+about names, not about the sensor or signal behind them.
 
 Every change has a kind (an access level that lost both rights has two), and
 `--fail-on` (default all but `access`; an empty list is a usage error) names
@@ -272,6 +272,7 @@ the kinds that make `diff` exit 1:
 | `id_changed` | a pair has another NodeId in URI form |
 | `id_reused` | a NodeId names another path than before and (3) does not pair them |
 | `unresolved` | see above |
+| `ns_index` | a namespace URI that variables of both files use has another index; counted per namespace, not per variable |
 | `changed` | `browse_name`, `browse_path`, `normalized_path`, `node_class` or `data_type` of a pair differ |
 | `shape` | `value_rank` or `array_dimensions` differ (both files must have read them, see Undecided) |
 | `read_lost` | `access_level` or `user_access_level` held CurrentRead (bit 0) and no longer does |
@@ -285,11 +286,13 @@ unchanged.
 `--json` prints both fingerprints, `diff`, `reason_code` (the inventory reason
 codes, removed before changed before added; `source.node_changed` also for a
 diff of access levels or descriptions only, for which `run` writes no record
-because the fingerprint is the same), `namespaces` (`added`/`removed`: URIs
+because the fingerprint is the same; none when only a namespace index
+differs), `namespaces` (`added`/`removed`: URIs
 used by the items of only one file; `renumbered`: URIs used by both under
-another index, each with `uri`, `old_index` and `new_index`; no change and
-never a reason to fail), `counts` (variables by kind, for `id_reused` NodeIds
-and for `unresolved` entries; every kind is listed), `fail_on`, `failed`,
+another index, each with `uri`, `old_index` and `new_index`; these are the
+kind `ns_index`), `counts` (variables by kind, for `id_reused` NodeIds, for
+`unresolved` entries and for `ns_index` namespaces; every kind is listed),
+`fail_on`, `failed`,
 `undecided`, `problems` and `notes`. The members of `diff` are lists, sorted
 by path: `added` and `removed` hold items; `changed` holds one entry per field
 as in `payload.diff.changed`, with `node_id_uri`, `browse_path` and `kinds`;
@@ -363,7 +366,7 @@ judgement. Typical effects on consumers:
 | `changed` `browse_path` (rename or move) | bindings by path or name break; bindings by NodeId may survive |
 | `read_lost` | a reader gets an error (`BadNotReadable`, `BadUserAccessDenied`) instead of a value; so does a subscription |
 | `write_lost` | a writer fails; readers are unaffected |
-| another namespace index (a note, no change) | a client that stored `ns=<index>` reaches other nodes or none; bindings by URI survive |
+| `ns_index` | a client that stored `ns=<index>` reaches other nodes or none; bindings by URI survive |
 | `added` | usually harmless; a new value nobody records yet |
 | `description` | none for machines |
 

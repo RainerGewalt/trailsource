@@ -43,8 +43,9 @@ func exampleFile(takenAt string, items ...snapshotfile.Item) *snapshotfile.File 
 }
 
 // exampleFiles are an interface before and after a controller update: the
-// namespace moved from index 2 to 3 and the server lists its nodes in another
-// order (no change), and six things a consumer has to know about.
+// server lists its nodes in another order (no change), and seven things a
+// consumer has to know about, one of them the namespace that moved from index
+// 2 to 3.
 func exampleFiles() map[string]*snapshotfile.File {
 	const r, rw = 1, 3
 	hidden := exampleItem(3, "MachineState", "string", r, -1, ud())

@@ -214,3 +214,25 @@ func TestFieldsFollowThePath(t *testing.T) {
 		t.Errorf("want B in question, and only B: %+v", open)
 	}
 }
+
+// A namespace that both files use under another index changes no variable
+// and is counted once, however many variables it holds.
+func TestMovedNamespaceIsCountedOnce(t *testing.T) {
+	at := func(index uint16, f *File) *File {
+		for i := range f.Items {
+			it := &f.Items[i]
+			_, id, _ := strings.Cut(it.NodeID, ";")
+			it.NodeID, it.NamespaceIndex = fmt.Sprintf("ns=%d;%s", index, id), index
+		}
+		return f
+	}
+	r := Compare(server("a=A", "b=B", "c=C"), at(5, server("c=C", "b=B", "a=A")))
+	want := []Renumbered{{URI: "urn:t", OldIndex: 2, NewIndex: 5}}
+	if !r.Diff.Empty() || !reflect.DeepEqual(r.Namespaces.Renumbered, want) || r.Counts()[KindNSIndex] != 1 {
+		t.Errorf("want no changed variable and one moved namespace: %s, %+v, counted %d", brief(r.Diff), r.Namespaces, r.Counts()[KindNSIndex])
+	}
+	same := Compare(server("a=A", "b=B", "c=C"), server("c=C", "b=B", "a=A"))
+	if n, listed := same.Counts()[KindNSIndex]; n != 0 || !listed || len(same.Namespaces.Renumbered) != 0 {
+		t.Errorf("another order alone: counted %d (listed: %v), %+v", n, listed, same.Namespaces)
+	}
+}

@@ -94,6 +94,11 @@ func fixtures() map[string]any {
 	out := map[string]any{}
 	out["base.json"] = fixtureFile(baseItems(2, plantURI)...)
 
+	// The server restarted and lists its nodes in another order.
+	rev := baseItems(2, plantURI)
+	slices.Reverse(rev)
+	out["reordered.json"] = fixtureFile(rev...)
+
 	// The server restarted reordered and with our namespace at index 3.
 	re := baseItems(3, plantURI)
 	for i, j := 0, len(re)-1; i < j; i, j = i+1, j-1 {
@@ -338,11 +343,32 @@ func TestDiffFixtures(t *testing.T) {
 		fields []string // expected Change.Field values, in order
 		check  func(t *testing.T, out diffOutput)
 	}{
-		// (1) reorder and namespace renumbering are no change
-		{name: "reorder+renumber", args: []string{"base.json", "reordered-renumbered.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+		// (1) another order is no change
+		{name: "reorder", args: []string{"base.json", "reordered.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+			if !out.Diff.Empty() || len(out.Counts) != 12 || len(out.Namespaces.Renumbered) != 0 || len(out.Failed) != 0 || len(out.Notes) != 0 {
+				t.Errorf("want no change and no word on it: %+v %+v %v", out.Diff, out.Namespaces, out.Notes)
+			}
+		}},
+		// A namespace under another index changes no variable and fails all the
+		// same: a node id stored with the index no longer fits.
+		{name: "reorder+renumber", args: []string{"base.json", "reordered-renumbered.json"}, code: 1, check: func(t *testing.T, out diffOutput) {
 			want := []snapshotfile.Renumbered{{URI: plantURI, OldIndex: 2, NewIndex: 3}}
-			if !out.Diff.Empty() || len(out.Counts) != 11 || !slices.Equal(out.Namespaces.Renumbered, want) || !strings.Contains(strings.Join(out.Notes, " "), "moved from index 2 to 3") {
-				t.Errorf("want no change, and the new index named: %+v %+v %v", out.Diff, out.Namespaces, out.Notes)
+			if !out.Diff.Empty() || out.ReasonCode != "" || !slices.Equal(out.Namespaces.Renumbered, want) || !strings.Contains(strings.Join(out.Notes, " "), "moved from index 2 to 3") {
+				t.Errorf("want no changed variable, and the new index named: %+v %+v %v", out.Diff, out.Namespaces, out.Notes)
+			}
+			if strings.Join(out.Failed, ",") != "ns_index" || out.Counts["ns_index"] != 1 || !slices.Contains(out.FailOn, "ns_index") {
+				t.Errorf("want the index as the one cause: failed %v, counts %v, fail_on %v", out.Failed, out.Counts, out.FailOn)
+			}
+		}},
+		{name: "reorder+renumber, clients use the URI", args: []string{"--fail-on", "added,removed,id_changed,id_reused,unresolved,changed,shape,read_lost,write_lost", "base.json", "reordered-renumbered.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+			if len(out.Failed) != 0 || out.Counts["ns_index"] != 1 || len(out.Namespaces.Renumbered) != 1 {
+				t.Errorf("want the index listed and not failing: failed %v, counts %v, %+v", out.Failed, out.Counts, out.Namespaces)
+			}
+		}},
+		{name: "renumber, only the index asked", args: []string{"--fail-on", "ns_index", "base.json", "reordered-renumbered.json"}, code: 1},
+		{name: "another change, only the index asked", args: []string{"--fail-on", "ns_index", "base.json", "datatype.json"}, code: 0, check: func(t *testing.T, out diffOutput) {
+			if len(out.Failed) != 0 || out.Counts["ns_index"] != 0 || out.Counts["changed"] != 1 {
+				t.Errorf("want a change of another kind that does not fail: failed %v, counts %v", out.Failed, out.Counts)
 			}
 		}},
 		{name: "another node id, same path", args: []string{"base.json", "rebound.json"}, code: 1, reason: "source.node_changed", check: func(t *testing.T, out diffOutput) {
@@ -806,12 +832,54 @@ func TestDiffTextOutput(t *testing.T) {
 		t.Fatalf("lost rights:\n%s", stdout)
 	}
 	stdout, _, code = diffRun(t, "base.json", "access.json")
-	if code != 0 || !strings.HasSuffix(stdout, "\n1 access\nexit 0: none of these is in --fail-on added,changed,id_changed,id_reused,read_lost,removed,shape,unresolved,write_lost\n") {
+	if code != 0 || !strings.HasSuffix(stdout, "\n1 access\nexit 0: none of these is in --fail-on added,changed,id_changed,id_reused,ns_index,read_lost,removed,shape,unresolved,write_lost\n") {
 		t.Fatalf("a listed change that does not fail: exit %d\n%s", code, stdout)
 	}
+	stdout, _, code = diffRun(t, "base.json", "reordered.json")
+	if code != 0 || !strings.HasSuffix(stdout, "variables)\n\nno change\n") {
+		t.Fatalf("another order: exit %d\n%s", code, stdout)
+	}
+	moved := "\n\n~ namespace " + plantURI + strings.Repeat(" ", 50-len(plantURI)) + " index: 2 -> 3 (ns_index)\n\n1 ns_index\n"
 	stdout, _, code = diffRun(t, "base.json", "reordered-renumbered.json")
-	if code != 0 || !strings.HasSuffix(stdout, "\n\nno change\n") || !strings.Contains(stdout, "note the namespace "+plantURI+" moved from index 2 to 3") {
-		t.Fatalf("no change: exit %d\n%s", code, stdout)
+	if code != 1 || !strings.HasSuffix(stdout, moved+"exit 1: ns_index\n") || !strings.Contains(stdout, "note the namespace "+plantURI+" moved from index 2 to 3") {
+		t.Fatalf("another index: exit %d\n%s", code, stdout)
+	}
+	uriOnly := "added,changed,id_changed,id_reused,read_lost,removed,shape,unresolved,write_lost"
+	stdout, _, code = diffRun(t, "--fail-on", uriOnly, "base.json", "reordered-renumbered.json")
+	if code != 0 || !strings.HasSuffix(stdout, moved+"exit 0: none of these is in --fail-on "+uriOnly+"\n") {
+		t.Fatalf("another index that does not fail: exit %d\n%s", code, stdout)
+	}
+}
+
+// Every namespace that moved is listed and counted once, however many
+// variables it holds; one that is new or gone is not among them.
+func TestDiffCountsEveryMovedNamespace(t *testing.T) {
+	const uriA, uriB, uriC = "urn:example:a", "urn:example:b", "urn:example:c"
+	write := func(name string, items ...snapshotfile.Item) string {
+		path := filepath.Join(t.TempDir(), name)
+		if err := snapshotfile.Write(path, fixtureFile(items...)); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	before := write("before.json", fixtureItem(2, uriA, "One", "Double", -1, ud()), fixtureItem(2, uriA, "Two", "Double", -1, ud()), fixtureItem(3, uriB, "Three", "Double", -1, ud()))
+	swapped := write("swapped.json", fixtureItem(3, uriA, "One", "Double", -1, ud()), fixtureItem(3, uriA, "Two", "Double", -1, ud()), fixtureItem(2, uriB, "Three", "Double", -1, ud()))
+	stdout, stderr, code := runDiffFiles(before, swapped)
+	lines := "\n\n~ namespace " + uriA + strings.Repeat(" ", 50-len(uriA)) + " index: 2 -> 3 (ns_index)\n" +
+		"~ namespace " + uriB + strings.Repeat(" ", 50-len(uriB)) + " index: 3 -> 2 (ns_index)\n\n2 ns_index\nexit 1: ns_index\n"
+	if code != 1 || !strings.HasSuffix(stdout, lines) || strings.Count(stdout, "note the namespace ") != 2 {
+		t.Errorf("two namespaces that changed places: exit %d\n%s%s", code, stdout, stderr)
+	}
+	// B is gone and C took its index: no namespace has another index, and
+	// the variables say what happened.
+	replaced := write("replaced.json", fixtureItem(2, uriA, "One", "Double", -1, ud()), fixtureItem(2, uriA, "Two", "Double", -1, ud()), fixtureItem(3, uriC, "Four", "Double", -1, ud()))
+	stdout, stderr, code = runDiffFiles("--json", before, replaced)
+	var out diffOutput
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatalf("%v\n%s%s", err, stdout, stderr)
+	}
+	if code != 1 || strings.Join(out.Failed, ",") != "added,removed" || out.Counts["ns_index"] != 0 || len(out.Namespaces.Renumbered) != 0 {
+		t.Errorf("a namespace in the place of another: exit %d, failed %v, %+v", code, out.Failed, out.Namespaces)
 	}
 }
 

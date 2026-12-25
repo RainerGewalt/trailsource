@@ -227,8 +227,19 @@ Recorded controls:
   with a level that lost both rights given one kind only, `TestDiffFixtures`;
   with the loss of a named user taken as certain, or no doubt raised by an
   unread level or another kind of login, `TestDiffLeavesUserRightsUndecided`.
-- Namespace index: with the new index not found or not named,
-  `TestLostRightsOfARunningServer` and `TestDiffFixtures` fail.
+- Namespace index: a client that stored node ids with the index reaches
+  other nodes or none once the namespace has another one, and its own test
+  may be the only one to fail. `diff` used to say so in a note and exit 0.
+  With `ns_index` taken out of the default or not counted,
+  `TestDiffFixtures`, `TestLostRightsOfARunningServer` and four more fail,
+  with the new index not found `TestMovedNamespaceIsCountedOnce` as well;
+  still failing when `--fail-on` leaves it out, `TestDiffFixtures` and
+  `TestDiffTextOutput`; with its line not printed, a moved index alone
+  printed as "no change" or the note missing, at least `TestDiffTextOutput`,
+  `TestDiffCountsEveryMovedNamespace` and `TestLostRightsOfARunningServer`;
+  with the URI printed as the file has it, `TestDiffQuotesEveryServerText`;
+  counted per variable, or with a new namespace or every namespace taken as
+  moved, `TestDiffCountsEveryMovedNamespace` among others.
 - Node ids given out anew: `TestMatch` holds the cases, and
   `TestMatchLosesNoVariable` checks on 5000 generated pairs of servers that
   every variable is in the result once, in any order of the nodes and in both

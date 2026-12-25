@@ -9,10 +9,10 @@ Keep a Changelog; versions follow Semantic Versioning.
 
 - `trailsource diff <old> <new>` compares two snapshot files of a live
   server without a broker, as text or with `--json`. Another order of the
-  nodes or another namespace index is no change. `--fail-on` chooses which
+  nodes is no change. `--fail-on` chooses which
   kinds of change (`added`, `removed`, `id_changed`, `id_reused`,
-  `unresolved`, `changed`, `shape`, `read_lost`, `write_lost`, `access`;
-  default all but `access`) make it exit 1; exit 2 when the files
+  `unresolved`, `ns_index`, `changed`, `shape`, `read_lost`, `write_lost`,
+  `access`; default all but `access`) make it exit 1; exit 2 when the files
   cannot be compared (truncated, another `max_depth` that a browse
   reached, different skipped nodes, other browse roots, other format
   versions, a fingerprint that does not match the items), with the cause
@@ -27,9 +27,11 @@ Keep a Changelog; versions follow Semantic Versioning.
   (`access_unread`, recorded per variable): exit 2 unless a certain change
   makes it 1. The same goes for an array form that could not be read
   (`shape_unread`). A new right to write is listed with a note. A namespace
-  that moved to another index is no change and is named in a note and in
-  `--json` (`namespaces.renumbered`), for clients that stored the index. The
-  last line names the exit code and its cause.
+  under another index changes no variable and is a kind of its own
+  (`ns_index`, once per namespace, with a note and in `--json` under
+  `namespaces.renumbered`): a client that stored the index reaches other
+  nodes or none, so it fails by default. The last line names the exit code
+  and its cause.
 - `diff` pairs variables by their path when a server gave them other node ids,
   as controllers do that number their variables in order. It lists the new node
   id of each (`id_changed`), compares the fields of the pair, and names every

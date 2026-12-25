@@ -477,7 +477,10 @@ const (
 	KindIDChanged  = "id_changed"
 	KindIDReused   = "id_reused"
 	KindUnresolved = "unresolved"
-	KindShape      = "shape"
+	// KindNSIndex is a namespace of the variables under another index. The
+	// variables stay the same; a node id stored with the index does not.
+	KindNSIndex = "ns_index"
+	KindShape   = "shape"
 	// KindReadLost and KindWriteLost are an access level that no longer holds
 	// CurrentRead or CurrentWrite; KindAccess is every other change of one.
 	KindReadLost  = "read_lost"
@@ -518,8 +521,9 @@ func Kinds(c inventory.Change) []string {
 type Namespaces struct {
 	Added   []string `json:"added"`
 	Removed []string `json:"removed"`
-	// Renumbered is no change of the interface, since nodes are matched by
-	// URI. It matters to a client that stored the index.
+	// Renumbered changes no variable, since nodes are matched by URI. It is a
+	// change of its own kind (KindNSIndex): a client that stored the index
+	// reaches other nodes or none.
 	Renumbered []Renumbered `json:"renumbered"`
 }
 
@@ -603,6 +607,14 @@ type Result struct {
 	// DiagnosticsDiffer is set when the server's own diagnostics (sessions,
 	// subscriptions) differ. They are not part of Diff.
 	DiagnosticsDiffer bool `json:"-"`
+}
+
+// Counts returns the counts of Diff and, as KindNSIndex, how many namespaces
+// have another index.
+func (r Result) Counts() map[string]int {
+	out := r.Diff.Counts()
+	out[KindNSIndex] = len(r.Namespaces.Renumbered)
+	return out
 }
 
 // Compare compares two comparable files. The variables are paired by node id in

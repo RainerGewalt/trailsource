@@ -24,9 +24,10 @@ note the namespace urn:example:extruder moved from index 2 to 3: a client that s
 ~ Plant.Extruder.MeltTempC                                     data_type: "float64" -> "float32" (changed) nsu=urn:example:extruder;s=Plant.Extruder.MeltTempC
 ~ Plant.Extruder.RecipeId                                      access_level: 3 rw -> 1 r- (write_lost) nsu=urn:example:extruder;s=Plant.Extruder.RecipeId
 ~ Plant.Extruder.RecipeId                                      user_access_level: 3 rw -> 1 r- (write_lost) nsu=urn:example:extruder;s=Plant.Extruder.RecipeId
+~ namespace urn:example:extruder                               index: 2 -> 3 (ns_index)
 
-1 added, 1 removed, 1 changed, 1 shape, 1 read_lost, 1 write_lost
-exit 1: added, changed, read_lost, removed, shape, write_lost
+1 added, 1 removed, 1 ns_index, 1 changed, 1 shape, 1 read_lost, 1 write_lost
+exit 1: added, changed, ns_index, read_lost, removed, shape, write_lost
 ```
 
 The two snapshots are made up, not taken from a plant. They are part of the
@@ -40,19 +41,20 @@ program, and as files in `examples/interface-diff`:
 | `~ ... (id_changed)` | the path has another node id | yes |
 | `! ... (id_reused)` | the node id names another variable now | yes |
 | `? ... (unresolved)` | it cannot be told which variable became which | yes |
+| `~ namespace ... (ns_index)` | a namespace of the variables has another index: no variable changed, but a client that stored `ns=2;...` reaches other nodes or none | yes |
 | `~ ... (changed)` | another data type, name, path or node class | yes |
 | `~ ... (shape)` | single value to array or back, or another array size | yes |
 | `~ ... (read_lost)` | the variable can no longer be read | yes |
 | `~ ... (write_lost)` | the variable can no longer be written | yes |
 | `~ ... (access)` | any other change of the access rights, also a new right to write | no, with a note for a new right to write |
 | `~ ... (description)` | another description | never |
-| `note` | what to know when reading the result, for example a namespace that moved to another index | never |
+| `note` | what to know when reading the result, for example that the two sessions differ in login | never |
 
 An access right is shown as the server's number and in letters: `rw` read
 and write, `r-` read only, `-w` write only, `--` neither.
 
-The line before the last counts variables, not lines. The last one names the
-exit code and what caused it:
+The line before the last counts variables, not lines, and for `ns_index`
+namespaces. The last one names the exit code and what caused it:
 
 | Exit code | Meaning |
 |---|---|
@@ -62,9 +64,10 @@ exit code and what caused it:
 
 `--fail-on` names the kinds that make `diff` exit 1; default are all but
 `access`. When new variables are fine, leave out `added`:
-`--fail-on removed,id_changed,id_reused,unresolved,changed,shape,read_lost,write_lost`.
+`--fail-on removed,id_changed,id_reused,unresolved,ns_index,changed,shape,read_lost,write_lost`.
 A client that looks its variables up by path can leave out `id_changed` and
-`id_reused` as well. `access` includes `read_lost` and `write_lost`.
+`id_reused` as well, one that addresses them with the namespace URI
+`ns_index`. `access` includes `read_lost` and `write_lost`.
 
 ### Another node id
 
@@ -134,19 +137,26 @@ still gives exit 1. If you know that both snapshots used the same user,
 
 ### A namespace with another index
 
-A server may number its namespaces anew after an update. `diff` matches
-variables by the namespace URI, so this is no change and never fails. A
-client that stored `ns=2;s=...` instead of the URI is affected all the same:
-it reaches another node, or none. `diff` therefore names every namespace
-whose index changed in a `note` line and in `--json` under
-`namespaces.renumbered`, with `uri`, `old_index` and `new_index`.
+A server may number its namespaces anew after an update, for example when
+it registers one more before the others. `diff` matches variables by the
+namespace URI, so no variable looks changed. A client that stored
+`ns=2;s=...` instead of the URI is affected all the same: it reaches another
+node, or none, and its own test may be the only one that fails. `diff`
+therefore reports every namespace that holds variables in both snapshots
+and has another index as `ns_index`: in a `~ namespace` line, in a `note`,
+and in `--json` under `namespaces.renumbered`, with `uri`, `old_index` and
+`new_index`. It counts once per namespace and fails by default.
+
+If your clients address their variables with the namespace URI (`nsu=...`),
+or look the index up when they connect, leave it out:
+`--fail-on added,removed,id_changed,id_reused,unresolved,changed,shape,read_lost,write_lost`.
 
 ### For other tools: `--json`
 
 | Member | Content |
 |---|---|
 | `failed`, `undecided` | the kinds that made it exit 1, and those left open |
-| `counts` | variables by kind; every kind is there, also with 0 |
+| `counts` | variables by kind, for `ns_index` namespaces; every kind is there, also with 0 |
 | `diff.added`, `diff.removed` | the variables |
 | `diff.id_changed` | `browse_path`, `old_node_id`, `new_node_id` |
 | `diff.id_reused` | `node_id`, `old_browse_path`, `new_browse_path` |
@@ -159,7 +169,7 @@ Node ids are written as the server does (`ns=2;i=1001`); the members ending in
 `_uri` hold them with the namespace URI. `reason_code` is the code that a
 record of `trailsource run` would carry for such a change
 (`source.node_removed`, `source.node_changed` or `source.node_added`, the
-first that applies).
+first that applies). It is missing when only a namespace index differs.
 
 ## Your own server
 
@@ -329,6 +339,10 @@ trailsource diff baseline.json current.json
 - `browse` exits 1 when it got no snapshot and 2 when the call itself is
   wrong, such as a malformed address. `|| exit 2` keeps both apart from the 1
   of `diff`, which means a change. `diff` exits 2 when it cannot decide.
+- A server that numbers its namespaces differently than the one of the
+  baseline, for example a simulation next to the real controller, gives
+  exit 1 with `ns_index`. If your clients use the namespace URI, name the
+  kinds with `--fail-on` and leave that one out.
 
 Without Go, take the binary from the release instead of `go install`:
 
@@ -416,6 +430,9 @@ last one concerns every kind, and only while `unresolved` is not in the list.
   or meaning. A variable that keeps its name and type but now counts in
   another unit is not reported.
 - **Methods, events and the fields of structures.** Variables only.
+- **The index of a namespace without variables.** `ns_index` looks at the
+  node ids of the variables. A namespace that holds only objects or methods,
+  or that only qualifies browse names, can move unnoticed.
 - **Nodes below `max_depth`.** If both browses reached the same limit, `diff`
   compares and says so in a note.
 - **What the server hides.** With another login a server may show other

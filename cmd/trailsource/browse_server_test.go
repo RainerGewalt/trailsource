@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -178,8 +179,8 @@ func TestLostRightsOfARunningServer(t *testing.T) {
 		{"this session may not read", open, at(map[string]byte{"Temp/UserAccessLevel": 2}), 1, "exit 1: read_lost"},
 		{"this session may not write", open, at(map[string]byte{"Temp/UserAccessLevel": 1}), 1, "exit 1: write_lost"},
 		{"the rights are back", at(closed), open, 0, "exit 0: none of these is in --fail-on"},
-		{"another index", open, at(nil, "urn:example:options"), 0, "\n\nno change\n"},
-		{"another index and no right to read", open, at(closed, "urn:example:options"), 1, "exit 1: read_lost, write_lost"},
+		{"another index", open, at(nil, "urn:example:options"), 1, " index: 1 -> 2 (ns_index)\n\n1 ns_index\nexit 1: ns_index\n"},
+		{"another index and no right to read", open, at(closed, "urn:example:options"), 1, "exit 1: ns_index, read_lost, write_lost"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			stdout, stderr, code := runDiffFiles(c.old, c.new)
@@ -493,6 +494,19 @@ func TestDiffQuotesEveryServerText(t *testing.T) {
 	oldID, newID := write(evilID), write(func(f *snapshotfile.File) { evilID(f); f.Items[1].DataType = "Float" })
 	if out, _, code := runDiffFiles(oldID, newID); code != 1 || strings.ContainsAny(out, "\x1b\u202e\u009b") {
 		t.Errorf("changed node with such a NodeId: exit %d\n%q", code, out)
+	}
+	evilAt := func(ns uint16) func(f *snapshotfile.File) {
+		return func(f *snapshotfile.File) {
+			it := fixtureItem(3, "urn:"+evil, "New", "Double", -1, ud())
+			it.NamespaceIndex, it.NodeID = ns, "ns="+strconv.Itoa(int(ns))+";s=New"
+			f.Items = append(f.Items, it)
+		}
+	}
+	for _, args := range [][]string{{write(evilAt(3)), write(evilAt(4))}, {"--json", write(evilAt(3)), write(evilAt(4))}} {
+		out, _, code := runDiffFiles(args...)
+		if code != 1 || !strings.Contains(out, "ns_index") || strings.ContainsAny(out, "\x1b\u202e\u009b") || strings.Contains(out, "\nno change\u202e") {
+			t.Errorf("namespace with such a URI under another index: exit %d\n%q", code, out)
+		}
 	}
 	for name, edit := range map[string]func(f *snapshotfile.File){
 		"added node and namespace": func(f *snapshotfile.File) {

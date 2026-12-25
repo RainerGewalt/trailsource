@@ -21,10 +21,12 @@ import (
 
 // defaultFailOn is the snapshot-test semantics of E-05: every difference from
 // the baseline fails, except descriptions and access levels that lost neither
-// read nor write access.
-const defaultFailOn = "added,removed,id_changed,id_reused,unresolved,changed,shape,read_lost,write_lost"
+// read nor write access. A namespace under another index is among them: it
+// changes no variable, but a client that stored the index reaches other
+// nodes or none.
+const defaultFailOn = "added,removed,id_changed,id_reused,unresolved,ns_index,changed,shape,read_lost,write_lost"
 
-var failKinds = []string{snapshotfile.KindAdded, snapshotfile.KindRemoved, snapshotfile.KindIDChanged, snapshotfile.KindIDReused, snapshotfile.KindUnresolved, snapshotfile.KindChanged, snapshotfile.KindShape, snapshotfile.KindReadLost, snapshotfile.KindWriteLost, snapshotfile.KindAccess}
+var failKinds = []string{snapshotfile.KindAdded, snapshotfile.KindRemoved, snapshotfile.KindIDChanged, snapshotfile.KindIDReused, snapshotfile.KindUnresolved, snapshotfile.KindNSIndex, snapshotfile.KindChanged, snapshotfile.KindShape, snapshotfile.KindReadLost, snapshotfile.KindWriteLost, snapshotfile.KindAccess}
 
 // diffOutput is the --json document of diff.
 type diffOutput struct {
@@ -59,9 +61,10 @@ func runDiff(args []string, stdout, stderr io.Writer) int {
 
 Compare two TrailSource snapshot files of a live server (written by
 browse --snapshot-out; state files of run are read as well). Variables are
-matched by node id and by browse path. Another order and another namespace
-index are no change; a note names a namespace that moved to another index.
-Another node id for the same path is one:
+matched by node id and by browse path. Another order is no change. A
+namespace under another index changes no variable and is listed once
+(ns_index): a client that stored the index reaches other nodes or none.
+Another node id for the same path is a change:
 
   + -  the variable is new, or gone
   ~    a field of it changed; node_id: it has another node id (id_changed)
@@ -169,7 +172,7 @@ rights or array form that could not be read)
 		out.Notes = append(out.Notes, "the server's own diagnostics (Server.ServerDiagnostics: connected sessions, subscriptions) differ; they change with every client and are not compared")
 	}
 	d := res.Diff
-	out.Diff, out.Namespaces, out.Counts = &d, &res.Namespaces, d.Counts()
+	out.Diff, out.Namespaces, out.Counts = &d, &res.Namespaces, res.Counts()
 	if !d.Empty() {
 		changed := len(d.IDChanged) + len(d.IDReused) + len(d.Unresolved) + len(d.Changed)
 		out.ReasonCode = status.Inventory(false, len(d.Added), len(d.Removed), changed)
@@ -291,7 +294,7 @@ func printDiff(w io.Writer, out diffOutput, files []string, loaded [2]*snapshotf
 		fmt.Fprintf(w, "note %s\n", safe(n))
 	}
 	d := out.Diff
-	changed := !d.Empty() || len(out.Namespaces.Added)+len(out.Namespaces.Removed) > 0
+	changed := !d.Empty() || len(out.Namespaces.Added)+len(out.Namespaces.Removed)+len(out.Namespaces.Renumbered) > 0
 	switch {
 	case changed:
 		fmt.Fprintln(w)
@@ -377,6 +380,9 @@ func printChanges(w io.Writer, out diffOutput) {
 	}
 	for _, u := range out.Namespaces.Added {
 		fmt.Fprintf(w, "+ namespace %s\n", safe(u))
+	}
+	for _, n := range out.Namespaces.Renumbered {
+		fmt.Fprintf(w, "~ %-60s index: %d -> %d (%s)\n", "namespace "+safe(n.URI), n.OldIndex, n.NewIndex, snapshotfile.KindNSIndex)
 	}
 	var counts []string
 	for _, kind := range append(slices.Clone(failKinds), snapshotfile.KindDescription) {

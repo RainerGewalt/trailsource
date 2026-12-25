@@ -11,9 +11,10 @@ array instead of a single value, or no longer be readable or writable. The
 server does not announce it, and the client that depends on it fails later.
 
 TrailSource takes a read-only snapshot of a server's variables and compares
-it with a later one. Another order or another namespace index is no change.
-A server that hands out its node ids anew is one: `diff` pairs the variables
-by path and names every node id that reaches another variable now. Use it
+it with a later one. Another order is no change. A server that hands out its
+node ids anew is one: `diff` pairs the variables by path and names every
+node id that reaches another variable now. A namespace under another index
+is one as well, for every client that stored the index. Use it
 
 - before and after a controller or firmware update,
 - during commissioning, against the agreed state,
@@ -46,19 +47,22 @@ note the namespace urn:example:extruder moved from index 2 to 3: a client that s
 ~ Plant.Extruder.MeltTempC                                     data_type: "float64" -> "float32" (changed) nsu=urn:example:extruder;s=Plant.Extruder.MeltTempC
 ~ Plant.Extruder.RecipeId                                      access_level: 3 rw -> 1 r- (write_lost) nsu=urn:example:extruder;s=Plant.Extruder.RecipeId
 ~ Plant.Extruder.RecipeId                                      user_access_level: 3 rw -> 1 r- (write_lost) nsu=urn:example:extruder;s=Plant.Extruder.RecipeId
+~ namespace urn:example:extruder                               index: 2 -> 3 (ns_index)
 
-1 added, 1 removed, 1 changed, 1 shape, 1 read_lost, 1 write_lost
-exit 1: added, changed, read_lost, removed, shape, write_lost
+1 added, 1 removed, 1 ns_index, 1 changed, 1 shape, 1 read_lost, 1 write_lost
+exit 1: added, changed, ns_index, read_lost, removed, shape, write_lost
 ```
 
 `-` is gone, `+` is new, `~` has changed. A `!` line would name a node id that
 belongs to another variable now, a `?` line what cannot be told. `value_rank` from `-1` to `1` is a
 single value that became an array. `MachineState` can no longer be read by
 this session (`read_lost`), `RecipeId` no longer be written by anyone
-(`write_lost`). The new namespace index is a `note` and no change: it only
-concerns clients that stored the index. That the server lists its nodes in
-another order is not mentioned at all. The exit code is 1; `--fail-on`
-chooses what counts. The two files are also in `examples/interface-diff`.
+(`write_lost`). The namespace has another index (`ns_index`): no variable
+changed, but a client that stored `ns=2;...` reaches other nodes or none.
+That the server lists its nodes in another order is not mentioned at all.
+The exit code is 1; `--fail-on` chooses what counts, and a client that uses
+the namespace URI can leave out `ns_index`. The two files are also in
+`examples/interface-diff`.
 
 From release 0.2.0 on, one line is enough, with Go or with Docker:
 
