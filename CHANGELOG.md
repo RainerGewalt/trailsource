@@ -139,6 +139,16 @@ Keep a Changelog; versions follow Semantic Versioning.
   On Linux and macOS a file that group or others can read is still refused.
 - `--timeout 30` says that the unit is missing instead of "parse error".
 - The release archives hold every document that their documents link to.
+- Every user can read the files of a release. Those of 0.1.5 have the
+  permissions of the machine that built them: the user the container image
+  runs as cannot read the licence texts under
+  `/usr/share/licenses/trailsource/` (`Permission denied`), and the files of
+  an unpacked archive can be read by the user who unpacked it only. Owner,
+  permissions and time of every archive entry are now set in
+  `.goreleaser.yaml`, the image sets the permissions of the licence texts
+  itself, and `make check-release` fails on both. The archives no longer
+  depend on the user, the umask and the file times of the checkout they are
+  built from.
 - Recording no longer falls behind the source on a slow disk. With three
   disk steps per value, 0.1.4 recorded about 3 values per second on a
   7200 rpm disk against 9.2 per second from the bundled simulator; the

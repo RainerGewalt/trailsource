@@ -8,25 +8,76 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 var relativeLink = regexp.MustCompile(`\]\(([^)#]+)[^)]*\)|(?:src|href)="([^"#]+)"`)
 
-// A document in a release archive links to files that are in it too.
-func TestArchiveHoldsWhatItsDocumentsLinkTo(t *testing.T) {
-	root := filepath.Join("..", "..")
-	raw, err := os.ReadFile(filepath.Join(root, ".goreleaser.yaml"))
+// archiveInfo is the owner, the permissions and the time of an entry of a
+// release archive, as .goreleaser.yaml sets them.
+type archiveInfo struct {
+	Owner string `yaml:"owner"`
+	Group string `yaml:"group"`
+	Mode  int    `yaml:"mode"`
+	MTime string `yaml:"mtime"`
+}
+
+// releaseArchive is what .goreleaser.yaml puts into the release archives.
+type releaseArchive struct {
+	Program archiveInfo `yaml:"builds_info"`
+	Files   []struct {
+		Src  string      `yaml:"src"`
+		Info archiveInfo `yaml:"info"`
+	} `yaml:"files"`
+}
+
+func releaseArchives(t *testing.T) []releaseArchive {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".goreleaser.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, list, _ := strings.Cut(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n    files:\n")
+	var config struct {
+		Archives []releaseArchive `yaml:"archives"`
+	}
+	if err := yaml.Unmarshal(raw, &config); err != nil {
+		t.Fatalf(".goreleaser.yaml: %v\nevery entry of files needs src and info", err)
+	}
+	if len(config.Archives) == 0 {
+		t.Fatal(".goreleaser.yaml names no archive")
+	}
+	return config.Archives
+}
+
+// A release archive holds nothing of the machine that built it: owner,
+// permissions and time of every entry are set in .goreleaser.yaml. 0.1.5
+// took them from the checkout; its files had the user and the times of the
+// build host, and nobody else could read them.
+func TestArchiveEntriesDoNotComeFromTheBuildHost(t *testing.T) {
+	const commit = "{{ .CommitDate }}"
+	for _, archive := range releaseArchives(t) {
+		if want := (archiveInfo{"root", "root", 0o755, commit}); archive.Program != want {
+			t.Errorf("builds_info is %+v, want %+v", archive.Program, want)
+		}
+		if len(archive.Files) == 0 {
+			t.Error("an archive without files")
+		}
+		for _, file := range archive.Files {
+			if want := (archiveInfo{"root", "root", 0o644, commit}); file.Info != want {
+				t.Errorf("%s: info is %+v, want %+v", file.Src, file.Info, want)
+			}
+		}
+	}
+}
+
+// A document in a release archive links to files that are in it too.
+func TestArchiveHoldsWhatItsDocumentsLinkTo(t *testing.T) {
+	root := filepath.Join("..", "..")
 	var files []string
-	for _, line := range strings.Split(list, "\n") {
-		entry := strings.TrimSpace(line)
-		if strings.HasPrefix(entry, "- ") {
-			files = append(files, strings.TrimPrefix(entry, "- "))
-		} else if !strings.HasPrefix(entry, "#") {
-			break
+	for _, archive := range releaseArchives(t) {
+		for _, file := range archive.Files {
+			files = append(files, file.Src)
 		}
 	}
 	links := 0

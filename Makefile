@@ -57,7 +57,8 @@ vet:
 py-compile:
 	$(PYTHON) -m py_compile adapters/modbus/main.py adapters/ethernetip/main.py \
 	  adapters/pylib/trailsource_adapter/runtime.py sim/opcua/main.py sim/modbus/main.py sim/ethernetip/main.py \
-	  scripts/tamper.py scripts/tcp_relay.py scripts/check_bindings.py scripts/check_demo_init.py scripts/check_broker_outage.py
+	  scripts/tamper.py scripts/tcp_relay.py scripts/check_bindings.py scripts/check_demo_init.py scripts/check_broker_outage.py \
+	  scripts/check_artifact_metadata.py
 
 compose-config:
 	$(COMPOSE) config >/dev/null
@@ -114,7 +115,7 @@ qualify:
 
 # make check-release DIST=dist IMAGE=trailsource:0.1.5
 # Checks built release archives and/or an image for LICENSE, NOTICE and
-# every file of third_party/licenses.
+# every file of third_party/licenses, and that every user can read them.
 check-release:
 	scripts/check_release_artifacts.sh $(if $(DIST),--dist $(DIST)) $(if $(IMAGE),--image $(IMAGE))
 

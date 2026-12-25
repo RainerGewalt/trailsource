@@ -76,6 +76,13 @@ Both write the archives for Linux, macOS and Windows (amd64, arm64) and
 and stops if either fails. `--skip=publish` keeps the archives local until
 they have passed step 4.
 
+Owner, permissions and time of every entry come from `.goreleaser.yaml`
+(`builds_info`, and `info` for each entry of `files`) and not from the
+checkout: root, 0644, 0755 for the program, and the time of the commit. The
+archives of a commit therefore do not depend on the user, the umask or the
+file times of the machine that builds them. A new entry of `files` needs
+`info` too; `TestArchiveEntriesDoNotComeFromTheBuildHost` fails without it.
+
 ## 3. Build the image
 
 One platform at a time into the local image store, so that the image can
@@ -102,7 +109,11 @@ make check-release IMAGE=trailsource:<version>-arm64
 `scripts/check_release_artifacts.sh` unpacks every archive in `dist/` and
 copies `/usr/share/licenses/trailsource` out of the image (the image is
 not run), and fails when `LICENSE`, `NOTICE` or any file of
-`third_party/licenses/` is missing or differs from the repository.
+`third_party/licenses/` is missing or differs from the repository. It
+also fails (`scripts/check_artifact_metadata.py`, needs python3) when an
+archive entry has not the owner and the permissions that step 2 names, or a
+time of its own, and when the user of the image cannot read a licence text
+or run the program.
 
 The `NOTICE` section "Container image" lists the Alpine packages of the
 base image. Compare it with `/lib/apk/db/installed` of both images; when

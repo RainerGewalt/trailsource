@@ -269,6 +269,25 @@ Recorded controls:
   one without a hint, `TestBrowseLeadsToTheRoot`; with `--wait` ignored or
   given up at the first refusal, `TestBrowseWaitsForTheServer`; with help
   taken for an error, `TestHelpIsNoError`.
+- Release files that only the machine of the build could read: 0.1.5 took
+  owner, permissions and times of its files from the checkout. The user of
+  its image (uid 10001) can read none of the licence texts, and an unpacked
+  archive can be read by one user only. `make check-release` now runs
+  `scripts/check_artifact_metadata.py`. It fails on the published archives
+  of 0.1.5 (24 of 25 entries with mode 0600, owner `dev`, two times) and on
+  its image (22 files and 17 directories for root only), and
+  `scripts/test_third_party_licenses.sh` holds a control per kind of
+  finding. With an entry of `files` in `.goreleaser.yaml` given as a plain
+  path or without `info`, with another mode or time, or without
+  `builds_info`, `TestArchiveEntriesDoNotComeFromTheBuildHost` fails. Run
+  once, on 2026-12-25: from a checkout that only its owner can read, the
+  old Dockerfile gives an image whose user reads 0 of 22 licence files and
+  on which the check fails, the new one an image whose user reads all 22
+  and which passes. Two checkouts of one commit, one of them with another
+  owner, permissions for the owner only, file times of 2021, another time
+  zone and one CPU, give the same `checksums.txt` with GoReleaser 2.20.6.
+  GoReleaser 2.12.5 compresses differently; the tar streams and the
+  unpacked files are the same.
 
 ## Commands
 

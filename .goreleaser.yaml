@@ -42,27 +42,55 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
+    # Owner, permissions and time of every entry are set here and not taken
+    # from the checkout: an archive holds nothing of the machine that built
+    # it, and every user can read what it unpacks
+    # (cmd/trailsource/archive_test.go, scripts/check_artifact_metadata.py).
+    builds_info:
+      owner: root
+      group: root
+      mode: 0755
+      mtime: "{{ .CommitDate }}"
     files:
-      - LICENSE
-      - NOTICE
-      - README.md
-      - SECURITY.md
-      - docs/CONNECT_YOUR_SERVER.md
-      - docs/COMPARE_INTERFACES.md
+      - src: LICENSE
+        info: &archive_file
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: NOTICE
+        info: *archive_file
+      - src: README.md
+        info: *archive_file
+      - src: SECURITY.md
+        info: *archive_file
+      - src: docs/CONNECT_YOUR_SERVER.md
+        info: *archive_file
+      - src: docs/COMPARE_INTERFACES.md
+        info: *archive_file
       # What these documents link to (cmd/trailsource/archive_test.go).
-      - docs/RECORD_MAPPING.md
-      - docs/ARCHITECTURE.md
-      - docs/what-changed-in-my-opc-ua-data-source.md
-      - docs/screenshots/report-server-restart.png
-      - docs/brand/trailsource-mark.svg
+      - src: docs/RECORD_MAPPING.md
+        info: *archive_file
+      - src: docs/ARCHITECTURE.md
+        info: *archive_file
+      - src: docs/what-changed-in-my-opc-ua-data-source.md
+        info: *archive_file
+      - src: docs/screenshots/report-server-restart.png
+        info: *archive_file
+      - src: docs/brand/trailsource-mark.svg
+        info: *archive_file
       # Two files to fill in for a server with a login or encryption.
-      - configs/browse-login.yaml
-      - configs/browse-secured.yaml
+      - src: configs/browse-login.yaml
+        info: *archive_file
+      - src: configs/browse-secured.yaml
+        info: *archive_file
       # Two snapshots to try "trailsource diff" without a server.
-      - examples/interface-diff/*.json
+      - src: examples/interface-diff/*.json
+        info: *archive_file
       # Full licence texts of the linked modules, the Go standard library
       # and the image's Alpine packages (scripts/third_party_licenses.sh).
-      - third_party/licenses/**/*
+      - src: third_party/licenses/**/*
+        info: *archive_file
 
 checksum:
   name_template: checksums.txt
