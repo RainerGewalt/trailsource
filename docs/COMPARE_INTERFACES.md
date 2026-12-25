@@ -319,8 +319,9 @@ trailsource diff baseline.json current.json
   answers; a server that answers before its variables exist needs its own
   check.
 - `--root` leaves out the server's own nodes, which change with its version.
-- `browse` exits 1 when it got no snapshot. `|| exit 2` keeps that apart from
-  the 1 of `diff`, which means a change. `diff` exits 2 when it cannot decide.
+- `browse` exits 1 when it got no snapshot and 2 when the call itself is
+  wrong, such as a malformed address. `|| exit 2` keeps both apart from the 1
+  of `diff`, which means a change. `diff` exits 2 when it cannot decide.
 
 Without Go, take the binary from the release instead of `go install`:
 
@@ -332,12 +333,15 @@ curl -fsSL "$url/checksums.txt" | sha256sum --check --ignore-missing
 tar -xzf "$file" trailsource   # then ./trailsource, or move it into the PATH
 ```
 
-The same in an existing test suite, here with pytest and a fixture
-`server_url` that starts your server:
+The same in an existing test suite, here with pytest, `baseline.json` next to
+the test file and a fixture `server_url` that starts your server:
 
 ```python
 import shutil
 import subprocess
+from pathlib import Path
+
+BASELINE = Path(__file__).with_name("baseline.json")  # wherever pytest is started
 
 
 def test_interface_is_unchanged(server_url, tmp_path):
@@ -346,12 +350,12 @@ def test_interface_is_unchanged(server_url, tmp_path):
     now = tmp_path / "now.json"
     subprocess.run([trailsource, "browse", server_url, "--wait", "30s",
                     "--root", "nsu=urn:example:extruder;s=Plant", "--snapshot-out", now], check=True)
-    diff = subprocess.run([trailsource, "diff", "baseline.json", now], capture_output=True, text=True)
+    diff = subprocess.run([trailsource, "diff", BASELINE, now], capture_output=True, text=True)
     assert diff.returncode == 0, diff.stdout + diff.stderr
 ```
 
-After an intended change, take the baseline again with the same options and
-commit it together with the change:
+After an intended change, take the baseline again in its folder with the same
+options and commit it together with the change:
 
 ```sh
 trailsource browse opc.tcp://localhost:4840 \
