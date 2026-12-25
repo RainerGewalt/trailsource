@@ -95,6 +95,9 @@ const (
 	FieldArrayDimensions = "array_dimensions"
 )
 
+// FieldNormalizedPath is the path in URI form, as Change.Field names it.
+const FieldNormalizedPath = "normalized_path"
+
 // InventoryItems returns the plain inventory items.
 func (f *File) InventoryItems() []inventory.Item { return plain(f.Items) }
 
@@ -281,7 +284,9 @@ func Comparable(oldF, newF *File, allowIncomplete bool) []Problem {
 	all := append(check("old", oldF), check("new", newF)...)
 	if oldF.SnapshotVersion == Version && newF.SnapshotVersion == Version {
 		if !sameSet(oldF.BrowseRoots, newF.BrowseRoots) {
-			all = append(all, Problem{Code: ProblemBrowseRoots, Detail: fmt.Sprintf("browse roots differ: old %v, new %v", oldF.BrowseRoots, newF.BrowseRoots)})
+			if len(ExchangedRoots(oldF, newF)) == 0 {
+				all = append(all, Problem{Code: ProblemBrowseRoots, Detail: fmt.Sprintf("browse roots differ: old %v, new %v", oldF.BrowseRoots, newF.BrowseRoots)})
+			}
 		} else if node := underAnotherRoot(oldF, newF); node != "" {
 			all = append(all, Problem{Code: ProblemBrowseRoots, Detail: fmt.Sprintf("the browse roots are the same in another order (old %v, new %v), and a node below more than one of them is listed below the first, so its path would look changed (%s); use the same order", oldF.BrowseRoots, newF.BrowseRoots, node)})
 		}
@@ -324,6 +329,70 @@ func underAnotherRoot(oldF, newF *File) string {
 		}
 	}
 	return ""
+}
+
+// Exchanged is a namespace URI of the old file and the one in its place in the
+// new file.
+type Exchanged struct{ Old, New string }
+
+// ExchangedRoots returns the namespace URIs in which the browse roots of two
+// files differ, if nothing else does: the same identifiers in the same order,
+// and one new URI for each old one. Such roots come from a server that builds
+// the URI from its host name, or that got another one with an update. It
+// returns nil when a file uses a URI of the other one as well: the namespaces
+// then exist side by side, and the roots are different nodes. It also does
+// when neither file holds a variable, as nothing would show the difference.
+func ExchangedRoots(oldF, newF *File) []Exchanged {
+	if len(oldF.BrowseRoots) != len(newF.BrowseRoots) || len(oldF.Items)+len(newF.Items) == 0 {
+		return nil
+	}
+	var out []Exchanged
+	byOld, byNew := map[string]string{}, map[string]string{}
+	for i, was := range oldF.BrowseRoots {
+		now := newF.BrowseRoots[i]
+		oldURI, oldID, okOld := splitURI(was)
+		newURI, newID, okNew := splitURI(now)
+		if !okOld || !okNew {
+			if was != now {
+				return nil
+			}
+			continue
+		}
+		to, knownOld := byOld[oldURI]
+		from, knownNew := byNew[newURI]
+		if oldID != newID || knownOld && to != newURI || knownNew && from != oldURI {
+			return nil
+		}
+		byOld[oldURI], byNew[newURI] = newURI, oldURI
+		if oldURI != newURI && !knownOld {
+			out = append(out, Exchanged{Old: oldURI, New: newURI})
+		}
+	}
+	for _, x := range out {
+		_, oldRootHasNew := byOld[x.New]
+		_, newRootHasOld := byNew[x.Old]
+		if oldRootHasNew || newRootHasOld || uses(oldF, x.New) || uses(newF, x.Old) {
+			return nil
+		}
+	}
+	return out
+}
+
+// splitURI splits a node id of the form nsu=<uri>;<identifier>.
+func splitURI(nodeID string) (uri, id string, ok bool) {
+	rest, ok := strings.CutPrefix(nodeID, "nsu=")
+	if !ok {
+		return "", "", false
+	}
+	return strings.Cut(rest, ";")
+}
+
+// uses reports whether a variable of f, or a node on the way to it, is in the
+// namespace.
+func uses(f *File, uri string) bool {
+	return slices.ContainsFunc(f.Items, func(it Item) bool {
+		return it.NamespaceURI == uri || strings.Contains(it.NormalizedPath, "/{"+uri+"}")
+	})
 }
 
 // depthsDiffer reports whether two snapshots were taken with a different
@@ -468,6 +537,22 @@ type Change struct {
 	NodeIDURI  string   `json:"node_id_uri"`
 	BrowsePath string   `json:"browse_path"`
 	Kinds      []string `json:"kinds"`
+}
+
+// OnlyNamespace reports whether c, a change of the variable that id names, says
+// no more than that id has another namespace URI: the path in URI form holds the
+// new one wherever it held the old one, and is the same otherwise.
+func (c Change) OnlyNamespace(id IDChanged) (Exchanged, bool) {
+	oldURI, _, okOld := splitURI(id.OldNodeIDURI)
+	newURI, _, okNew := splitURI(id.NewNodeIDURI)
+	if c.Field != FieldNormalizedPath || c.NodeIDURI != id.NewNodeIDURI || !okOld || !okNew || oldURI == newURI {
+		return Exchanged{}, false
+	}
+	path := strings.ReplaceAll(c.Old, "/{"+oldURI+"}", "/{"+newURI+"}")
+	if rest, is := strings.CutPrefix(path, "nsu="+oldURI+";"); is {
+		path = "nsu=" + newURI + ";" + rest
+	}
+	return Exchanged{Old: oldURI, New: newURI}, path == c.New
 }
 
 // Diff is what differs between two files.

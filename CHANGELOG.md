@@ -39,6 +39,10 @@ Keep a Changelog; versions follow Semantic Versioning.
   anew, the variables are listed as `unresolved`. A pair says that the names
   are the same, not that the same sensor is behind them.
   State files of `run` are accepted as input.
+- `diff` compares two snapshots whose `--root` differs in the namespace URI
+  only, for a server that builds the URI from its host name or got another one
+  with an update. A note names both URIs. The text output names the exchange
+  once, not for every variable.
 - `trailsource browse <opc.tcp://...> --snapshot-out <file>` takes a
   snapshot without a configuration file: an anonymous session without
   encryption, with `--root`, `--max-depth`, `--max-nodes` (default 10000)

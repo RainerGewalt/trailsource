@@ -382,6 +382,22 @@ func TestNestedRootsInAnotherOrderAreRefused(t *testing.T) {
 	}
 }
 
+// The same plant on another controller that builds its namespace URI from the
+// host name: each snapshot below the root with the URI of its own server.
+func TestAnotherNamespaceURIIsCompared(t *testing.T) {
+	const site = "urn:plc-7731:plant"
+	a, _, _ := snapshotOf(t, startPlant(t, serverURI, nil), "--root", plantRoot)
+	b, _, _ := snapshotOf(t, startPlant(t, site, nil), "--root", "nsu="+site+";s=Plant")
+	c, _, _ := snapshotOf(t, startPlant(t, site, nil, "Extra"), "--root", "nsu="+site+";s=Plant")
+	out, stderr, code := runDiffFiles(a, b)
+	if code != 1 || !strings.Contains(out, "browse roots differ in the namespace URI only") || !strings.Contains(out, "\nexit 1: changed, id_changed\n") {
+		t.Errorf("exit %d:\n%s%s", code, out, stderr)
+	}
+	if out, stderr, code := runDiffFiles(a, c); code != 1 || !strings.Contains(out, "\n+ Plant.Extra ") || !strings.Contains(out, "\nexit 1: added, changed, id_changed\n") {
+		t.Errorf("with one more variable: exit %d:\n%s%s", code, out, stderr)
+	}
+}
+
 // A password in the endpoint of a configuration does not reach the files that
 // browse writes.
 func TestBrowseLeavesOutCredentialsOfTheEndpoint(t *testing.T) {

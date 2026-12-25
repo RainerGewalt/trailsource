@@ -208,6 +208,10 @@ func fixtures() map[string]any {
 
 	newURI := "urn:trailsource:sim:opcua:v2"
 	out["namespace-uri.json"] = fixtureFile(baseItems(2, newURI)...)
+	// The same, browsed below a root that names the URI.
+	exchanged := fixtureFile(baseItems(2, newURI)...)
+	exchanged.BrowseRoots = []string{"nsu=" + newURI + ";s=Plant"}
+	out["namespace-uri-root.json"] = exchanged
 
 	tr := fixtureFile(baseItems(2, plantURI)[:3]...)
 	tr.Truncated, tr.BrowseLimits.MaxNodes = true, 3
@@ -664,6 +668,47 @@ func TestDiffNamesChangedNamespaces(t *testing.T) {
 	stdout, _, _ := diffRun(t, "base.json", "namespace-uri.json")
 	if !strings.Contains(stdout, "+ namespace urn:trailsource:sim:opcua:v2") || !strings.Contains(stdout, "- namespace "+plantURI) {
 		t.Fatalf("text output lacks the namespaces:\n%s", stdout)
+	}
+}
+
+// A root that names the namespace by URI is another one after the URI changed.
+// The files are compared all the same, a lost right is found, and the output
+// says once per namespace what is the same for every variable.
+func TestDiffFollowsAnExchangedNamespaceURI(t *testing.T) {
+	out, code := diffJSON(t, "access.json", "namespace-uri-root.json")
+	if code != 1 || !out.Comparable || strings.Join(out.Failed, ",") != "changed,id_changed,write_lost" || out.Counts["id_changed"] != 5 || out.Counts["changed"] != 5 || out.Counts["write_lost"] != 1 {
+		t.Fatalf("exit %d, failed %v, counts %v, problems %v", code, out.Failed, out.Counts, out.Problems)
+	}
+	stdout, _, _ := diffRun(t, "access.json", "namespace-uri-root.json")
+	head, body, _ := strings.Cut(stdout, "\n\n")
+	if !strings.Contains(head, "the browse roots differ in the namespace URI only ("+plantURI+", now "+plantURI+":v2)") || !strings.Contains(head, "5 variable(s) have the same path and a node id that differs in the namespace URI only") || strings.Contains(head, "another node id") {
+		t.Errorf("notes:\n%s", head)
+	}
+	body = strings.NewReplacer("Plant.Line01.Extruder01.", "", "nsu="+plantURI+":v2;", "new;", "nsu="+plantURI+";", "old;").Replace(body)
+	want := `~ MachineState node_id: old;s=MachineState -> new;s=MachineState (id_changed)
+~ MeltPressureBar node_id: old;s=MeltPressureBar -> new;s=MeltPressureBar (id_changed)
+~ MeltPressureBar access_level: 3 rw -> 1 r- (write_lost) new;s=MeltPressureBar
+~ MeltPressureBar user_access_level: 3 rw -> 1 r- (write_lost) new;s=MeltPressureBar
+~ MeltTempC node_id: old;s=MeltTempC -> new;s=MeltTempC (id_changed)
+~ Recipe node_id: old;s=Recipe -> new;s=Recipe (id_changed)
+~ ZoneTemps node_id: old;s=ZoneTemps -> new;s=ZoneTemps (id_changed)
+~ 5 variable(s) normalized_path: {` + plantURI + `} -> {` + plantURI + `:v2} (changed)
+- namespace ` + plantURI + `
++ namespace ` + plantURI + `:v2
+
+5 id_changed, 5 changed, 1 write_lost
+exit 1: changed, id_changed, write_lost
+`
+	if got := regexp.MustCompile(` {2,}`).ReplaceAllString(body, " "); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	// Left out of --fail-on, the exchange alone does not fail, and the lost
+	// right still does.
+	if _, code := diffJSON(t, "--fail-on", "write_lost", "access.json", "namespace-uri-root.json"); code != 1 {
+		t.Errorf("the lost right alone: exit %d", code)
+	}
+	if _, code := diffJSON(t, "--fail-on", "write_lost", "base.json", "namespace-uri-root.json"); code != 0 {
+		t.Errorf("no lost right: exit %d", code)
 	}
 }
 

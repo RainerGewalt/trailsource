@@ -144,8 +144,17 @@ rights or array form that could not be read)
 	for _, n := range res.Namespaces.Renumbered {
 		out.Notes = append(out.Notes, fmt.Sprintf("the namespace %s moved from index %d to %d: a client that stored node ids with ns=%d now reaches other nodes or none; with the namespace URI (nsu=...) they still fit", n.URI, n.OldIndex, n.NewIndex, n.OldIndex))
 	}
-	if n := len(res.Diff.IDChanged); n > 0 {
+	uriOnly := 0
+	for _, c := range res.Diff.IDChanged {
+		if c.OldNodeID == c.NewNodeID {
+			uriOnly++
+		}
+	}
+	if n := len(res.Diff.IDChanged) - uriOnly; n > 0 {
 		out.Notes = append(out.Notes, fmt.Sprintf("%d variable(s) have the same path and another node id: a client that stored the old one gets an error or, where it is reused, another variable's value without an error. The path is a name; it does not prove that the same sensor is behind it", n))
+	}
+	if uriOnly > 0 {
+		out.Notes = append(out.Notes, fmt.Sprintf("%d variable(s) have the same path and a node id that differs in the namespace URI only: a client that stored it with the URI (nsu=...) no longer reaches them, one that stored the index (ns=...) does. The path is a name; it does not prove that the same sensor is behind it", uriOnly))
 	}
 	if res.AccessUnread > 0 {
 		out.Notes = append(out.Notes, fmt.Sprintf("the access rights of %d variable(s) could not be read by at least one of the browses; changes there are not listed", res.AccessUnread))
@@ -233,6 +242,9 @@ func notes(oldF, newF *snapshotfile.File, allowIncomplete bool) []string {
 	if len(oldSkipped) > 0 && strings.Join(oldSkipped, "\n") == strings.Join(newSkipped, "\n") {
 		out = append(out, fmt.Sprintf("both browses skipped the same %d node(s) they could not see; changes there are not covered", len(oldSkipped)))
 	}
+	for _, x := range snapshotfile.ExchangedRoots(oldF, newF) {
+		out = append(out, fmt.Sprintf("the browse roots differ in the namespace URI only (%s, now %s) and are compared as the same place; if they are two different objects, the changes are the differences between those two", x.Old, x.New))
+	}
 	if a, b := oldF.Session, newF.Session; a != nil && b != nil && *a != *b {
 		out = append(out, fmt.Sprintf("the sessions differ (old %s %s/%s, new %s %s/%s): a server may show a session only the nodes and rights meant for it, so a node can look added or removed without a change", a.Auth, a.SecurityPolicy, a.SecurityMode, b.Auth, b.SecurityPolicy, b.SecurityMode))
 	}
@@ -318,11 +330,28 @@ func printChanges(w io.Writer, out diffOutput) {
 	ids := d.IDChanged
 	idsBefore := func(path, id string) {
 		for len(ids) > 0 && ids[0].BrowsePath+"\x00"+ids[0].NewNodeIDURI <= path+"\x00"+id {
-			line("~", ids[0].BrowsePath, fmt.Sprintf("node_id: %s -> %s (%s) %s", safe(ids[0].OldNodeID), safe(ids[0].NewNodeID), snapshotfile.KindIDChanged, safe(ids[0].NewNodeIDURI)))
+			if c := ids[0]; c.OldNodeID == c.NewNodeID { // the difference is in the namespace URI
+				line("~", c.BrowsePath, fmt.Sprintf("node_id: %s -> %s (%s)", safe(c.OldNodeIDURI), safe(c.NewNodeIDURI), snapshotfile.KindIDChanged))
+			} else {
+				line("~", c.BrowsePath, fmt.Sprintf("node_id: %s -> %s (%s) %s", safe(c.OldNodeID), safe(c.NewNodeID), snapshotfile.KindIDChanged, safe(c.NewNodeIDURI)))
+			}
 			ids = ids[1:]
 		}
 	}
+	byID := make(map[string]snapshotfile.IDChanged, len(d.IDChanged))
+	for _, c := range d.IDChanged {
+		byID[c.NewNodeIDURI] = c
+	}
+	var exchanged []snapshotfile.Exchanged    // namespaces, each with
+	paths := map[snapshotfile.Exchanged]int{} // the paths that changed with it alone
 	for _, c := range d.Changed {
+		if x, only := c.OnlyNamespace(byID[c.NodeIDURI]); only {
+			if paths[x] == 0 {
+				exchanged = append(exchanged, x)
+			}
+			paths[x]++
+			continue
+		}
 		idsBefore(c.BrowsePath, c.NodeIDURI)
 		values := fmt.Sprintf("%q -> %q", c.Old, c.New)
 		if before, after, ok := snapshotfile.Levels(c.Change); ok {
@@ -333,6 +362,9 @@ func printChanges(w io.Writer, out diffOutput) {
 	if len(ids) > 0 {
 		last := ids[len(ids)-1]
 		idsBefore(last.BrowsePath, last.NewNodeIDURI)
+	}
+	for _, x := range exchanged {
+		line("~", fmt.Sprintf("%d variable(s)", paths[x]), fmt.Sprintf("%s: {%s} -> {%s} (%s)", snapshotfile.FieldNormalizedPath, safe(x.Old), safe(x.New), snapshotfile.KindChanged))
 	}
 	for _, r := range d.IDReused {
 		line("!", r.NodeID, fmt.Sprintf("was %s, now %s (%s) %s", safe(r.OldBrowsePath), safe(r.NewBrowsePath), snapshotfile.KindIDReused, safe(r.NodeIDURI)))

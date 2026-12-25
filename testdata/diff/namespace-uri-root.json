@@ -1,0 +1,117 @@
+{
+  "snapshot_version": 1,
+  "source_id": "extruder-01",
+  "endpoint": "opc.tcp://opcua-sim:4840/trailsource/sim",
+  "browse_roots": [
+    "nsu=urn:trailsource:sim:opcua:v2;s=Plant"
+  ],
+  "fingerprint_version": 2,
+  "taken_at": "2026-12-19T12:00:00.000Z",
+  "fingerprint": "sha256:f74ac18b1eb59f2f8b26b86d6f91c93e1d7019abaf7598cd13646a00f3336f6c",
+  "truncated": false,
+  "depth_limited": false,
+  "browse_limits": {
+    "max_depth": 8,
+    "max_nodes": 5000
+  },
+  "session": {
+    "auth": "anonymous",
+    "security_policy": "None",
+    "security_mode": "None"
+  },
+  "skipped": [],
+  "items": [
+    {
+      "node_id": "ns=2;s=Plant.Line01.Extruder01.MachineState",
+      "browse_path": "Plant.Line01.Extruder01.MachineState",
+      "browse_name": "MachineState",
+      "namespace_index": 2,
+      "namespace_uri": "urn:trailsource:sim:opcua:v2",
+      "node_class": "Variable",
+      "data_type": "String",
+      "access_level": 1,
+      "user_access_level": 1,
+      "writable": false,
+      "user_writable": false,
+      "description": "MachineState of the extruder",
+      "normalized_path": "nsu=urn:trailsource:sim:opcua:v2;s=Plant/{urn:trailsource:sim:opcua:v2}Line01/{urn:trailsource:sim:opcua:v2}Extruder01/{urn:trailsource:sim:opcua:v2}MachineState",
+      "entity_key": "extruder-01/plant-line01-extruder01-machinestate",
+      "value_rank": -1,
+      "array_dimensions": []
+    },
+    {
+      "node_id": "ns=2;s=Plant.Line01.Extruder01.MeltPressureBar",
+      "browse_path": "Plant.Line01.Extruder01.MeltPressureBar",
+      "browse_name": "MeltPressureBar",
+      "namespace_index": 2,
+      "namespace_uri": "urn:trailsource:sim:opcua:v2",
+      "node_class": "Variable",
+      "data_type": "Double",
+      "access_level": 1,
+      "user_access_level": 1,
+      "writable": false,
+      "user_writable": false,
+      "description": "MeltPressureBar of the extruder",
+      "normalized_path": "nsu=urn:trailsource:sim:opcua:v2;s=Plant/{urn:trailsource:sim:opcua:v2}Line01/{urn:trailsource:sim:opcua:v2}Extruder01/{urn:trailsource:sim:opcua:v2}MeltPressureBar",
+      "entity_key": "extruder-01/plant-line01-extruder01-meltpressurebar",
+      "value_rank": -1,
+      "array_dimensions": []
+    },
+    {
+      "node_id": "ns=2;s=Plant.Line01.Extruder01.MeltTempC",
+      "browse_path": "Plant.Line01.Extruder01.MeltTempC",
+      "browse_name": "MeltTempC",
+      "namespace_index": 2,
+      "namespace_uri": "urn:trailsource:sim:opcua:v2",
+      "node_class": "Variable",
+      "data_type": "Double",
+      "access_level": 1,
+      "user_access_level": 1,
+      "writable": false,
+      "user_writable": false,
+      "description": "MeltTempC of the extruder",
+      "normalized_path": "nsu=urn:trailsource:sim:opcua:v2;s=Plant/{urn:trailsource:sim:opcua:v2}Line01/{urn:trailsource:sim:opcua:v2}Extruder01/{urn:trailsource:sim:opcua:v2}MeltTempC",
+      "entity_key": "extruder-01/plant-line01-extruder01-melttempc",
+      "value_rank": -1,
+      "array_dimensions": []
+    },
+    {
+      "node_id": "ns=2;s=Plant.Line01.Extruder01.ZoneTemps",
+      "browse_path": "Plant.Line01.Extruder01.ZoneTemps",
+      "browse_name": "ZoneTemps",
+      "namespace_index": 2,
+      "namespace_uri": "urn:trailsource:sim:opcua:v2",
+      "node_class": "Variable",
+      "data_type": "Double",
+      "access_level": 1,
+      "user_access_level": 1,
+      "writable": false,
+      "user_writable": false,
+      "description": "ZoneTemps of the extruder",
+      "normalized_path": "nsu=urn:trailsource:sim:opcua:v2;s=Plant/{urn:trailsource:sim:opcua:v2}Line01/{urn:trailsource:sim:opcua:v2}Extruder01/{urn:trailsource:sim:opcua:v2}ZoneTemps",
+      "entity_key": "extruder-01/plant-line01-extruder01-zonetemps",
+      "value_rank": 1,
+      "array_dimensions": [
+        6
+      ]
+    },
+    {
+      "node_id": "ns=2;s=Plant.Line01.Extruder01.Recipe",
+      "browse_path": "Plant.Line01.Extruder01.Recipe",
+      "browse_name": "Recipe",
+      "namespace_index": 2,
+      "namespace_uri": "urn:trailsource:sim:opcua:v2",
+      "node_class": "Variable",
+      "data_type": "Int32",
+      "access_level": 1,
+      "user_access_level": 1,
+      "writable": false,
+      "user_writable": false,
+      "description": "Recipe of the extruder",
+      "normalized_path": "nsu=urn:trailsource:sim:opcua:v2;s=Plant/{urn:trailsource:sim:opcua:v2}Line01/{urn:trailsource:sim:opcua:v2}Extruder01/{urn:trailsource:sim:opcua:v2}Recipe",
+      "entity_key": "extruder-01/plant-line01-extruder01-recipe",
+      "value_rank": 0,
+      "array_dimensions": []
+    }
+  ]
+}

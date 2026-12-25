@@ -237,6 +237,14 @@ Recorded controls:
   or never taken for the same variable, with reuse not reported, or with
   shared paths listed as added and removed, `TestMatch` fails, and
   `TestDiffFixtures` or `TestDiffNamesWhatIsUnresolved` with it.
+- Another namespace URI in the browse root: with such roots refused, or
+  compared without the note, `TestDiffFollowsAnExchangedNamespaceURI` and
+  `TestAnotherNamespaceURIIsCompared` fail; with the identifiers not compared,
+  a namespace that both files use accepted, or two files without a variable
+  accepted, `TestExchangedRoots` fails; with node ids that look the same on
+  both sides, or a line per variable for the path,
+  `TestDiffFollowsAnExchangedNamespaceURI`; with a path that changed in more
+  than the namespace left out, `TestOnlyNamespace`.
 - Logins and encryption: `TestNextStep` holds one case per refusal. It fails
   when a server that refuses TrailSource's own certificate or an anonymous
   session gets the line of another refusal, or an address that does not answer

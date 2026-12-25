@@ -292,10 +292,17 @@ one with the same login and options. The server address may differ.
 A snapshot shows what the server offered at that moment. It is not signed,
 and who can edit the file can also adjust its checksum.
 
-If every variable has another node id, look at the `namespace` lines at the
-end: some servers build the namespace URI from the host name, so the same
-project on another controller has another URI. `diff` still pairs the
-variables by path and lists `node_id` and `normalized_path` for each.
+Some servers build the namespace URI from the host name, so the same project
+on another controller has another URI; an update can change it as well. A
+`--root` with the old URI is then unknown to the server. Run `browse` without
+`--root`, which prints the present node id of the object, and take the second
+snapshot with that one. `diff` compares two roots that differ in the namespace
+URI only as the same place, says so in a `note`, and pairs the variables by
+path.
+
+Every variable then has another node id, so the exit code is 1 in any case.
+Look at the other lines: what else changed stands there, for example a lost
+right.
 
 ## In an automated test
 
@@ -377,7 +384,9 @@ compares anyway and names the reason in a `note` line.
 
 Different roots, a damaged file and another file version are
 always refused. So are the same roots in another order when a node lies below
-more than one of them: it is listed below the first.
+more than one of them: it is listed below the first. Roots that differ in the
+namespace URI only are compared, see "Between FAT and SAT"; not if one of the
+files uses both namespaces, as they are different nodes then.
 
 The checksum covers the NodeId, the path in URI form, the node class and the
 data type of every variable. Other edits, for example of an access right, pass

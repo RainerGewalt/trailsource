@@ -239,7 +239,11 @@ one.
 Browse roots are compared as configured. Configure them with the namespace
 URI (`nsu=...;s=Plant`), not the index (`ns=2;s=Plant`): an index-form
 root names another node after the server renumbers its namespaces, and the
-same root written in both forms counts as different roots.
+same root written in both forms counts as different roots. Roots that differ
+in the namespace URI only (the same identifiers in the same order, one new URI
+for each old one) are compared as the same place and named in a note, unless
+one of the files uses the URI of the other one as well or neither holds a
+variable.
 
 **Comparison.** Variables are paired in this order:
 
@@ -298,7 +302,7 @@ and descriptions, so they can be equal although `diff` lists changes.
 
 **Comparability.** `diff` exits 2 and names the cause when the files
 cannot be compared: another `snapshot_version` or `fingerprint_version`,
-other browse roots, or the same ones in another order when a node lies below
+other browse roots (except for the namespace URI, see above), or the same ones in another order when a node lies below
 more than one of them, a truncated file, another `max_depth` when at least one
 browse reached its limit (`browse_depth`), different `skipped` lists, a
 `fingerprint` that does not match the file's items, or a node listed twice.
