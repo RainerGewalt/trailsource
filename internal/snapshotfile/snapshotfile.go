@@ -440,6 +440,20 @@ func InterfaceSkipped(f *File) []string {
 	return out
 }
 
+// serverNumberedURI is the namespace in which the OPC UA .NET Standard stack
+// creates variables of the server's own administration, such as
+// Server.ServerConfiguration and Server.Namespaces. It may number them from
+// another value at every start, so their node ids say nothing beyond that
+// start. Variables of the plant are not in it.
+const serverNumberedURI = "http://opcfoundation.org/UA/Diagnostics"
+
+// isServerNumbered reports whether it is such a variable: in that namespace,
+// with a number as identifier, and below the Server object.
+func isServerNumbered(it Item) bool {
+	return strings.HasPrefix(it.Key(), "nsu="+serverNumberedURI+";i=") &&
+		(strings.Contains(it.NormalizedPath, uaSegment+"Server/") || strings.HasPrefix(it.NormalizedPath, "i=2253/"))
+}
+
 // split separates the items that describe the interface from the server's
 // diagnostics.
 func split(items []Item) (iface, diagnostics []Item) {
@@ -607,6 +621,10 @@ type Result struct {
 	// DiagnosticsDiffer is set when the server's own diagnostics (sessions,
 	// subscriptions) differ. They are not part of Diff.
 	DiagnosticsDiffer bool `json:"-"`
+	// ServerNumbered counts variables of the server's own administration that
+	// have the same path and another node id (see serverNumberedURI). Neither
+	// that nor a reused node id among them is part of Diff.
+	ServerNumbered int `json:"-"`
 }
 
 // Counts returns the counts of Diff and, as KindNSIndex, how many namespaces
@@ -627,13 +645,19 @@ func Compare(oldF, newF *File) Result {
 	newItems, newDiagnostics := split(newF.Items)
 	m := match(oldItems, newItems)
 	d := Diff{Added: plain(m.added), Removed: plain(m.removed), IDChanged: []IDChanged{}, IDReused: []IDReused{}, Unresolved: append([]Unresolved{}, m.unresolved...), Changed: []Change{}}
+	serverNumbered := 0
 	for _, p := range m.reused {
+		if isServerNumbered(p.old) && isServerNumbered(p.new) {
+			continue
+		}
 		d.IDReused = append(d.IDReused, IDReused{NodeID: p.new.NodeID, NodeIDURI: p.new.Key(), OldBrowsePath: p.old.BrowsePath, NewBrowsePath: p.new.BrowsePath})
 	}
 	shapeUnread, accessUnread, writeGained := 0, 0, 0
 	for _, p := range m.pairs {
 		prev, it := p.old, p.new
-		if prev.Key() != it.Key() {
+		if prev.Key() != it.Key() && isServerNumbered(prev) && isServerNumbered(it) {
+			serverNumbered++
+		} else if prev.Key() != it.Key() {
 			d.IDChanged = append(d.IDChanged, IDChanged{BrowsePath: it.BrowsePath, OldNodeID: prev.NodeID, NewNodeID: it.NodeID, OldNodeIDURI: prev.Key(), NewNodeIDURI: it.Key()})
 		}
 		changes := inventory.Changes(prev.Item, it.Item)
@@ -671,7 +695,7 @@ func Compare(oldF, newF *File) Result {
 		}
 	}
 	oldNS, newNS := indexes(oldItems), indexes(newItems)
-	r := Result{Diff: d, Namespaces: Namespaces{Added: []string{}, Removed: []string{}, Renumbered: []Renumbered{}}, ShapeUnread: shapeUnread, AccessUnread: accessUnread, WriteGained: writeGained,
+	r := Result{Diff: d, Namespaces: Namespaces{Added: []string{}, Removed: []string{}, Renumbered: []Renumbered{}}, ShapeUnread: shapeUnread, AccessUnread: accessUnread, WriteGained: writeGained, ServerNumbered: serverNumbered,
 		DiagnosticsDiffer: !inventory.Compute(plain(oldDiagnostics), plain(newDiagnostics)).Empty()}
 	for u, now := range newNS {
 		was, both := oldNS[u]

@@ -262,6 +262,15 @@ namespace index changes no variable, and the fields of a variable are
 compared with those of the variable at the same path. A pair is a statement
 about names, not about the sensor or signal behind them.
 
+For numeric NodeIds below the Server object in the namespace
+`http://opcfoundation.org/UA/Diagnostics` neither (2) gives an `id_changed` nor
+a NodeId with another path an `id_reused`, and (3) does not apply once (2)
+replaced one: the OPC UA .NET
+Standard stack creates variables of the server's administration there and may
+number them anew at every start. The other fields of such a pair are compared,
+`added` and `removed` are listed, and a note counts the pairs. Both sides must
+be such variables; several with one path stay `unresolved` (`same_path`).
+
 Every change has a kind (an access level that lost both rights has two), and
 `--fail-on` (default all but `access`; an empty list is a usage error) names
 the kinds that make `diff` exit 1:

@@ -67,7 +67,9 @@ namespace under another index changes no variable and is listed once
 Another node id for the same path is a change:
 
   + -  the variable is new, or gone
-  ~    a field of it changed; node_id: it has another node id (id_changed)
+  ~    a field of it changed; node_id: it has another node id (id_changed),
+       except for variables of the server's own administration that it numbers
+       anew at every start; a note counts those
   !    this node id names another variable now (id_reused)
   ?    it cannot be told which variable became which (unresolved)
 
@@ -170,6 +172,9 @@ rights or array form that could not be read)
 	}
 	if res.DiagnosticsDiffer {
 		out.Notes = append(out.Notes, "the server's own diagnostics (Server.ServerDiagnostics: connected sessions, subscriptions) differ; they change with every client and are not compared")
+	}
+	if res.ServerNumbered > 0 {
+		out.Notes = append(out.Notes, fmt.Sprintf("%d variable(s) of the server's own administration (namespace http://opcfoundation.org/UA/Diagnostics) have the same path and another node id; a server may number them anew at every start, so this is no change. Everything else about them is compared", res.ServerNumbered))
 	}
 	d := res.Diff
 	out.Diff, out.Namespaces, out.Counts = &d, &res.Namespaces, res.Counts()

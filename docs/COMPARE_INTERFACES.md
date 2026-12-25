@@ -116,6 +116,14 @@ The rules, in this order:
 A path is a name. That it stayed does not prove that the same sensor is
 behind it, and a snapshot holds no values to check that against.
 
+Numeric node ids below the Server object in one namespace are exempt from
+`id_changed` and `id_reused`: `http://opcfoundation.org/UA/Diagnostics`. Servers built with the OPC UA .NET
+Standard stack keep variables of their own administration there
+(`Server.ServerConfiguration`, `Server.Namespaces`), and some number them anew
+at every start. `diff` compares them by path and counts them in a note. Several
+of them with one path stay `unresolved`. For the plant's variables another node
+id is always a change.
+
 If you leave `unresolved` out of `--fail-on`, `diff` exits 2 instead of
 claiming that none of the other kinds is behind it.
 
